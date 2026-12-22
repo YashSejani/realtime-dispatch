@@ -1,0 +1,2 @@
+# Fake signing key used only by unit tests.
+4be848f430c432eb8b144a49e112213978e52d23:internal/auth/auth_test.go:generic-api-key:13
