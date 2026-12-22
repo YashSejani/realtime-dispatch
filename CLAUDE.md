@@ -24,7 +24,7 @@ Read `ARCHITECTURE.md` before any change. It is the spec. If code and spec disag
 - Background loops must not query Postgres when idle (Neon free compute); gate them on Redis (`offers:deadlines`, `bg:dirty`).
 
 ## Conventions
-- Go 1.24, `chi`, `pgx/v5`, `sqlc`, `goose`, `go-redis/v9`, `validator/v10`, `golang-jwt/v5`, `log/slog` (JSON).
+- Go 1.26, `chi`, `pgx/v5`, `sqlc`, `goose`, `go-redis/v9`, `validator/v10`, `golang-jwt/v5`, `log/slog` (JSON).
 - SQL lives in `db/queries/*.sql`; run `sqlc generate` after edits. Migrations are in `db/migrations`, numbered, never edited after commit.
 - Every state change goes through `orders.Transition(ctx, tx, id, from, to, actor)`: one conditional UPDATE + `order_events` insert in the same tx; publish to Redis **after** commit.
 - Background loops (`dispatch.Worker`, sweepers, reconciler, hub) take a `context.Context` and stop cleanly on cancel.

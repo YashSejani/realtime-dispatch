@@ -68,7 +68,7 @@ flowchart LR
 
 | Concern | Choice | Reason |
 |---|---|---|
-| Language | Go 1.24 | goroutines fit workers + SSE; one static binary |
+| Language | Go 1.26 | goroutines fit workers + SSE; one static binary |
 | Router | `chi` | stdlib-compatible, middleware |
 | DB access | `pgx/v5` + `sqlc` | typed queries, explicit SQL for locking |
 | Migrations | `goose` (embedded) | run on boot |
@@ -208,7 +208,7 @@ ALTER TABLE orders ADD CONSTRAINT status_valid CHECK (status IN ('PLACED','ACCEP
 ALTER TABLE orders ADD CONSTRAINT pay_valid    CHECK (payment_status IN ('PENDING','PAID','REFUND_PENDING'));
 ALTER TABLE orders ADD CONSTRAINT money_valid  CHECK (total_paise > 0 AND total_paise = items_paise + delivery_fee_paise);
 -- a rider is set exactly when the order is in a rider-owned state (or delivered/cancelled after one)
-ALTER TABLE orders ADD CONSTRAINT rider_when_picked CHECK (status NOT IN ('PICKED_UP') OR rider_id IS NOT NULL);
+ALTER TABLE orders ADD CONSTRAINT rider_when_picked CHECK (status NOT IN ('PICKED_UP','DELIVERED') OR rider_id IS NOT NULL);
 
 -- at most ONE live offer per order at any moment
 CREATE UNIQUE INDEX one_pending_offer_per_order  ON offers(order_id) WHERE status = 'PENDING';
@@ -258,7 +258,7 @@ Redis can be wiped without losing correctness: every Redis structure can be rebu
 
 - **Users and login.** `POST /api/auth/login {email, password}` → `{token, role, id}`. `POST /api/auth/register {email, password, name, lat, lng}` creates a **customer**. Restaurants and riders are created by an admin (`POST /api/admin/restaurants`, `POST /api/admin/riders`), which also returns their login. The first admin is seeded on boot from `ADMIN_EMAIL` / `ADMIN_PASSWORD` (env only, never in the repo). `make seed` (or `go run ./cmd/seed`) creates demo logins for the README.
 - **JWT HS256**, claims `{sub, role, exp}`, 24 h. `role ∈ customer | restaurant | rider | admin`. `sub` is the actor id, so a rider token's `sub` equals the rider id.
-- Middleware: `RequestID → Recoverer → Logger (redacts ?token=) → CORS → BodyLimit(1 MB) → RateLimit → Auth(optional) → handler`. Per route: `RequireRole(...)` plus an ownership check (customer owns the order, rider is `:id`, restaurant owns the order).
+- Middleware: `RequestID → Logger (redacts ?token=) → Recoverer → CORS → BodyLimit(1 MB) → RateLimit → Auth(optional) → handler`. Per route: `RequireRole(...)` plus an ownership check (customer owns the order, rider is `:id`, restaurant owns the order).
 - For SSE, `EventSource` can't set headers, so `/track` also accepts `?token=`.
 - **Lenient input, strict validation.** Status values are case-insensitive (`"ready"` → `READY`). Unknown JSON fields are ignored. Types, ranges and required fields are strict.
 - Every error has the same shape:
@@ -273,11 +273,14 @@ Redis can be wiped without losing correctness: every Redis structure can be rebu
 | 401 | `UNAUTHENTICATED`, `INVALID_CREDENTIALS`, `INVALID_SIGNATURE`, `STALE_SIGNATURE` |
 | 403 | `FORBIDDEN` |
 | 404 | `NOT_FOUND` (also for another user's order, so ids can't be probed) |
+| 405 | `METHOD_NOT_ALLOWED` |
 | 409 | `INVALID_TRANSITION`, `PAYMENT_PENDING`, `ALREADY_ASSIGNED`, `OFFER_NOT_PENDING`, `EMAIL_TAKEN` |
 | 410 | `OFFER_EXPIRED` |
+| 413 | `BODY_TOO_LARGE` |
 | 422 | `IDEMPOTENCY_KEY_REUSED` (same key, different body), `AMOUNT_MISMATCH` |
 | 429 | `RATE_LIMITED` (with `Retry-After`) |
 | 500 | `INTERNAL` (no internals leaked; the request id links to the log line) |
+| 503 | `NOT_READY` (`/readyz` only; details name the failing dependency) |
 
 ---
 
@@ -681,7 +684,8 @@ realtime-dispatch/
 │   └── simulator/main.go       # G2: 200+ orders, 100 moving riders
 ├── internal/
 │   ├── config/                 # env parsing
-│   ├── httpx/                  # router, middleware, apierr (error format), validation, ratelimit
+│   ├── server/                 # wires the modules into one router, /docs page
+│   ├── httpx/                  # middleware, apierr (error format), validation, ratelimit
 │   ├── auth/                   # users, login, JWT issue/verify, RequireRole
 │   ├── orders/                 # handlers, service, statemachine.go, idempotency.go
 │   ├── riders/                 # location ingest, online/offline loop
