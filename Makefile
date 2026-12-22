@@ -1,4 +1,4 @@
-.PHONY: up down run test generate smoke
+.PHONY: up down run test integration generate smoke
 BASE ?= http://localhost:8080
 
 up:        ## start Postgres and Redis
@@ -10,6 +10,8 @@ run: up    ## run the server; settings come from .env
 test:
 	go vet ./...
 	go test -race ./...
+integration: ## race tests; starts its own Postgres and Redis in Docker
+	go test -race -tags=integration ./tests/integration/...
 generate:  ## regenerate Go code from db/queries
 	sqlc generate
 smoke:     ## make smoke BASE=https://realtime-dispatch.onrender.com
