@@ -13,11 +13,11 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 | | Feature | Status |
 |---|---|---|
 | M1 | Auth, roles, validation, one error format, docs | ✅ |
-| M2 | Order state machine, idempotent creation | ⏳ |
+| M2 | Order state machine, idempotent creation | ✅ |
 | M3 | Rider locations, offline detection | ⏳ |
 | M4 | Dispatch | ⏳ |
 | M5 | Live tracking and ETA | ⏳ |
-| M6 | Payment webhook | ⏳ |
+| M6 | Payment webhook | ✅ |
 | M7 | AI support, delay reasons | ⏳ |
 | G1 | Dispatch race tests | ⏳ |
 | G2 | Simulator | ⏳ |
@@ -36,6 +36,7 @@ In another terminal:
 
 ```bash
 make test               # go vet and unit tests
+make integration        # race tests, in their own Docker containers
 make smoke              # end-to-end checks against localhost
 make smoke BASE=https://realtime-dispatch.onrender.com
 ```
@@ -60,3 +61,4 @@ Then send a token as `Authorization: Bearer <token>`. You can also create your o
 |---|---|---|
 | Design | Claude reviewed my first architecture and found 21 problems (listed in ARCHITECTURE.md §16) | Chose auto-accept on payment, the industry-standard webhook replay handling, and a phase-based plan |
 | 1 | Claude Code wrote the skeleton, schema, auth, eval hook, tests and deploy files | _to be filled in after my review_ |
+| 2 | Claude Code wrote orders, the state machine, idempotency, the payment webhook and race tests | _to be filled in after my review_ |

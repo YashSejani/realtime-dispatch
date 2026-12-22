@@ -309,6 +309,8 @@ stateDiagram-v2
 
 **Same-state requests are idempotent.** If the order is already in the requested status and the caller is allowed to make that transition, the API returns `200` with the order and writes nothing. This makes client retries safe and makes "restaurant accepts after auto-accept" work. A *different* illegal target (`PLACED → READY`, `DELIVERED → PLACED`, ...) is always `409 INVALID_TRANSITION`.
 
+**403 or 409?** If the caller's role can never set the requested status (a customer asking for `READY`), it's `403 FORBIDDEN`. If the role can, but not from the current status (a customer cancelling an accepted order), it's `409 INVALID_TRANSITION`.
+
 The transition table lives in code as data, `map[from]map[to][]Role`, and every transition runs as **one conditional UPDATE** through `orders.Transition(ctx, tx, id, from, to, actor)`:
 
 ```sql
@@ -351,7 +353,7 @@ The brief doesn't fix the body of `POST /api/orders`, so the API accepts the rea
 ```json
 {
   "restaurant_id": "uuid",                       // required
-  "items": [                                     // optional; default: one "Meal" at ₹250
+  "items": [                                     // optional; default: one "Meal" at ₹250 (an empty list is an error)
     {"menu_item_id": "uuid", "qty": 2},          // price comes from the menu (normal clients)
     {"name": "Paneer roll", "qty": 1, "price": 120}  // free-form price in rupees, 1–5000 (eval/mock catalog)
   ],
@@ -359,9 +361,9 @@ The brief doesn't fix the body of `POST /api/orders`, so the API accepts the rea
 }
 ```
 
-- `qty` 1–20, at most 20 lines. The client never sends a total; `items_paise` is computed server-side.
+- `qty` 1–20 (default 1), at most 20 lines. A free-form item without a price costs ₹250. The client never sends a total; `items_paise` is computed server-side.
 - `delivery_fee_paise = ₹30 base × surge_multiplier` (§7 bonus). `total = items + delivery fee`.
-- The drop point must be within 15 km of the restaurant (`422 VALIDATION_FAILED`, field `drop`).
+- The drop point must be within 15 km of the restaurant (`400 VALIDATION_FAILED`, field `drop`).
 
 ---
 
@@ -581,7 +583,7 @@ prep_remaining = max(0, accepted_at + avg_prep_secs − now)   (0 once READY)
      - Order `CANCELLED` → outcome `ORDER_CANCELLED`, `payment_status = REFUND_PENDING`, `200`.
      - Order `PLACED` and `PENDING` → `payment_status = PAID`, `paid_at = now()`, and `orders.Transition(PLACED → ACCEPTED, actor=system)`. `200 {"received": true, "order": {...}}`.
      - Already `PAID` (a different event id for the same payment) → outcome `IGNORED`, `200`.
-6. Unknown event types are stored with outcome `IGNORED` and acknowledged with `200`, so a real provider stops retrying.
+6. Other event types are acknowledged with `200` and not stored, so a real provider stops retrying.
 7. After commit: `PUBLISH order:{id}` status `ACCEPTED`.
 
 | Attack | Result |
@@ -691,6 +693,9 @@ realtime-dispatch/
 │   ├── riders/                 # location ingest, online/offline loop
 │   ├── dispatch/               # worker.go, selector.go, offers.go, expiry.go, reconciler.go, surge.go
 │   ├── tracking/               # hub.go, sse.go, eta.go
+│   ├── restaurants/            # list with menus
+│   ├── events/                 # publish order changes to Redis Pub/Sub
+│   ├── geo/                    # distance maths
 │   ├── payments/               # signature.go, webhook.go
 │   ├── support/                # llm.go, gemini.go, tools.go, classifier.go, grounding.go, template.go
 │   ├── admin/                  # onboarding, delays, reassign
