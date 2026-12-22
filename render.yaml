@@ -1,0 +1,27 @@
+# Render Blueprint describing the deployment. Values marked "sync: false" are
+# secrets and are entered in the Render dashboard, never here.
+services:
+  - type: keyvalue
+    name: dispatch-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+  - type: web
+    name: realtime-dispatch
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    healthCheckPath: /healthz
+    envVars:
+      - {key: DATABASE_URL, sync: false}
+      - key: REDIS_URL
+        fromService: {type: keyvalue, name: dispatch-redis, property: connectionString}
+      - {key: JWT_SECRET, sync: false}
+      - {key: WEBHOOK_SECRET, value: whsec_aiopen_r2_test}
+      - {key: EVAL_ENABLED, value: "true"}
+      - {key: ADMIN_EMAIL, sync: false}
+      - {key: ADMIN_PASSWORD, sync: false}
+      - {key: LLM_PROVIDER, value: gemini}
+      - {key: LLM_API_KEY, sync: false}
