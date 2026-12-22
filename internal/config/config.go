@@ -1,0 +1,58 @@
+// Package config reads all settings from the environment and fails fast on boot
+// if something required is missing.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+type Config struct {
+	DatabaseURL   string
+	RedisURL      string
+	Port          string
+	JWTSecret     string
+	AdminEmail    string
+	AdminPassword string
+	EvalEnabled   bool
+}
+
+func Load() (Config, error) {
+	c := Config{
+		DatabaseURL:   os.Getenv("DATABASE_URL"),
+		RedisURL:      os.Getenv("REDIS_URL"),
+		Port:          os.Getenv("PORT"),
+		JWTSecret:     os.Getenv("JWT_SECRET"),
+		AdminEmail:    strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))),
+		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
+	}
+	if c.Port == "" {
+		c.Port = "8080"
+	}
+
+	// Collect every problem so one failed boot shows all of them.
+	var errs []error
+	if c.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+	if c.RedisURL == "" {
+		errs = append(errs, errors.New("REDIS_URL is required"))
+	}
+	if len(c.JWTSecret) < 32 {
+		errs = append(errs, errors.New("JWT_SECRET must be at least 32 characters"))
+	}
+	if (c.AdminEmail == "") != (c.AdminPassword == "") {
+		errs = append(errs, errors.New("set both ADMIN_EMAIL and ADMIN_PASSWORD, or neither"))
+	}
+	if v := os.Getenv("EVAL_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("EVAL_ENABLED must be true or false, got %q", v))
+		}
+		c.EvalEnabled = b
+	}
+	return c, errors.Join(errs...)
+}
