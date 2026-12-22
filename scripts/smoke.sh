@@ -6,10 +6,11 @@ set -uo pipefail
 BASE="${1:-http://localhost:8080}"; BASE="${BASE%/}"
 pass=0; fail=0; STATUS=""; BODY=""
 
-# call METHOD PATH [JSON] [TOKEN] → sets STATUS and BODY
+# call METHOD PATH [JSON] [TOKEN] [HEADER] → sets STATUS and BODY
 call() {
   local out args=(-sS -m 60 -X "$1" -w $'\n%{http_code}')
   [ -n "${4:-}" ] && args+=(-H "Authorization: Bearer $4")
+  [ -n "${5:-}" ] && args+=(-H "$5")
   if [ -n "${3:-}" ]; then
     # Body on stdin, so passwords don't show up in the process list.
     out=$(printf '%s' "$3" | curl "${args[@]}" -H 'Content-Type: application/json' --data-binary @- "$BASE$2")
@@ -44,6 +45,8 @@ check "exact response shape" 201 '
   and (.restaurants | length == 1 and all(keys == ["id","token"]))
   and (.customers | length == 1 and all(keys == ["id","token"]))'
 RIDER=$(jq -r '.riders[0].token // empty' <<<"$BODY"); RIDER_ID=$(jq -r '.riders[0].id // empty' <<<"$BODY")
+KITCHEN=$(jq -r '.restaurants[0].token // empty' <<<"$BODY"); KITCHEN_ID=$(jq -r '.restaurants[0].id // empty' <<<"$BODY")
+CUSTOMER=$(jq -r '.customers[0].token // empty' <<<"$BODY")
 call GET /api/me "" "$RIDER"; check "rider token works" 200 ".role == \"rider\" and .id == \"$RIDER_ID\""
 call POST /api/eval/actors '{"riders":-1,"near":{"lat":999}}'
 check "invalid input names each field" 400 '.error.code == "VALIDATION_FAILED" and (.error.details | keys == ["near.lat","near.lng","riders"])'
@@ -66,6 +69,45 @@ if [ -n "${ADMIN_EMAIL:-}" ] && [ -n "${ADMIN_PASSWORD:-}" ]; then
 else
   echo "skip  admin login (ADMIN_EMAIL / ADMIN_PASSWORD not set)"
 fi
+
+echo "== orders"
+# The brief publishes this test secret.
+SECRET="${WEBHOOK_SECRET:-whsec_aiopen_r2_test}"
+# pay EVENT_ID ORDER_ID AMOUNT [SECRET] [TIMESTAMP]
+pay() {
+  local body t sig
+  body=$(jq -nc --arg e "$1" --arg o "$2" --argjson a "$3" '{id:$e,type:"payment.succeeded",data:{order_id:$o,amount:$a}}')
+  t="${5:-$(date +%s)}"
+  sig=$(printf '%s.%s' "$t" "$body" | openssl dgst -sha256 -hmac "${4:-$SECRET}" | awk '{print $NF}')
+  call POST /api/payments/webhook "$body" "" "X-Signature: t=$t,v1=$sig"
+}
+KEY="smoke-$(date +%s)-$RANDOM"
+NEW_ORDER=$(jq -nc --arg r "$KITCHEN_ID" '{restaurant_id:$r,items:[{name:"Paneer Roll",qty:2,price:120.5}]}')
+call GET /api/restaurants "" "$CUSTOMER"; check "restaurants with menus" 200 '.restaurants[0].menu | length > 0'
+call POST /api/orders "$NEW_ORDER" "$CUSTOMER"; check "order without Idempotency-Key" 400 '.error.code == "IDEMPOTENCY_KEY_REQUIRED"'
+call POST /api/orders "$NEW_ORDER" "$CUSTOMER" "Idempotency-Key: $KEY"
+check "create order" 201 '.status == "PLACED" and .total == 271 and .payment_status == "PENDING"'
+ORDER=$(jq -r '.id // empty' <<<"$BODY")
+call POST /api/orders "$NEW_ORDER" "$CUSTOMER" "Idempotency-Key: $KEY"; check "same key, same order" 201 ".id == \"$ORDER\""
+call POST /api/orders "$(jq -c '.items[0].qty = 3' <<<"$NEW_ORDER")" "$CUSTOMER" "Idempotency-Key: $KEY"
+check "same key, different body" 422 '.error.code == "IDEMPOTENCY_KEY_REUSED"'
+call POST "/api/orders/$ORDER/status" '{"status":"ACCEPTED"}' "$KITCHEN"; check "accept before payment" 409 '.error.code == "PAYMENT_PENDING"'
+call POST "/api/orders/$ORDER/status" '{"status":"READY"}' "$KITCHEN"; check "illegal transition" 409 '.error.code == "INVALID_TRANSITION"'
+call GET "/api/orders/$ORDER" "" "$RIDER"; check "someone else's order is hidden" 404 "$ERR"
+
+echo "== payments"
+pay "evt-$KEY" "$ORDER" 271 wrong-secret; check "forged webhook" 401 '.error.code == "INVALID_SIGNATURE"'
+pay "evt-$KEY" "$ORDER" 271 "$SECRET" "$(($(date +%s) - 600))"; check "old webhook" 401 '.error.code == "STALE_SIGNATURE"'
+pay "evt-low-$KEY" "$ORDER" 1; check "wrong amount" 422 '.error.code == "AMOUNT_MISMATCH"'
+call GET "/api/orders/$ORDER" "" "$CUSTOMER"; check "order still unpaid" 200 '.status == "PLACED" and .payment_status == "PENDING"'
+pay "evt-$KEY" "$ORDER" 271; check "payment accepts the order" 200 '.duplicate == false and .order.status == "ACCEPTED" and .order.payment_status == "PAID"'
+call GET "/api/orders/$ORDER" "" "$CUSTOMER"; BEFORE=$(jq -S . <<<"$BODY")
+pay "evt-$KEY" "$ORDER" 271; check "replayed webhook" 200 '.duplicate == true'
+call GET "/api/orders/$ORDER" "" "$CUSTOMER"
+[ "$BEFORE" = "$(jq -S . <<<"$BODY")" ] && SAME=true || SAME=false
+check "replay changed nothing" 200 "$SAME"
+call POST "/api/orders/$ORDER/status" '{"status":"READY"}' "$KITCHEN"; check "restaurant marks READY" 200 '.status == "READY"'
+call GET "/api/orders?status=READY" "" "$CUSTOMER"; check "list my orders" 200 ".orders | map(.id) == [\"$ORDER\"]"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
