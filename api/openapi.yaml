@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Order dispatch and live tracking backend.
 
@@ -14,6 +14,8 @@ servers:
   - url: /
 tags:
   - name: Auth
+  - name: Orders
+  - name: Payments
   - name: Test hooks
   - name: System
 security: []
@@ -80,6 +82,224 @@ paths:
                   email: {type: [string, "null"], description: Null for eval actors}
                   name: {type: string}
         "401": {$ref: "#/components/responses/Unauthenticated"}
+  /api/restaurants:
+    get:
+      tags: [Orders]
+      summary: List restaurants with their menus
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/Limit"}]
+      responses:
+        "200":
+          description: Newest restaurants first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  restaurants:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string}
+                        lat: {type: number}
+                        lng: {type: number}
+                        menu:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id: {type: string, format: uuid}
+                              name: {type: string}
+                              price: {type: number, description: Rupees}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /api/orders:
+    post:
+      tags: [Orders]
+      summary: Place an order (customer)
+      description: |
+        Sending the same `Idempotency-Key` again returns the same order with the header
+        `Idempotent-Replayed: true`, so a retry never creates a second order. The same key
+        with a different body is refused.
+
+        The server works out the total: items plus a ₹30 delivery fee. The order starts as
+        `PLACED` and becomes `ACCEPTED` when the payment webhook arrives.
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 255}
+          example: order-123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id]
+              properties:
+                restaurant_id: {type: string, format: uuid}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  description: Left out, one meal at ₹250 is ordered.
+                  items:
+                    type: object
+                    description: Either a menu item (`menu_item_id`) or a free-form one (`name`).
+                    properties:
+                      menu_item_id: {type: string, format: uuid, description: Name and price come from the menu}
+                      name: {type: string, maxLength: 100, example: Paneer Roll}
+                      qty: {type: integer, minimum: 1, maximum: 20, default: 1}
+                      price: {type: number, minimum: 1, maximum: 5000, default: 250, description: Rupees; ignored for menu items}
+                drop:
+                  type: object
+                  description: Left out, the customer's saved location is used. At most 15 km from the restaurant.
+                  required: [lat, lng]
+                  properties:
+                    lat: {type: number, example: 12.9716}
+                    lng: {type: number, example: 77.5946}
+      responses:
+        "201":
+          description: The order, new or replayed
+          headers:
+            Idempotent-Replayed: {schema: {type: string}, description: "`true` if the order already existed"}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Order"}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422":
+          description: "`IDEMPOTENCY_KEY_REUSED`"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    get:
+      tags: [Orders]
+      summary: List my orders, newest first
+      description: Customers, restaurants and riders see their own orders. Admins see all.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: status, in: query, schema: {$ref: "#/components/schemas/OrderStatus"}}
+        - {name: cursor, in: query, schema: {type: string}, description: "`next_cursor` from the previous page"}
+        - {$ref: "#/components/parameters/Limit"}
+      responses:
+        "200":
+          description: One page of orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orders, next_cursor]
+                properties:
+                  orders: {type: array, items: {$ref: "#/components/schemas/Order"}}
+                  next_cursor: {type: [string, "null"]}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /api/orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Get one order
+      description: Visible to its customer, restaurant, assigned rider and admins. Anyone else gets 404.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/OrderID"}]
+      responses:
+        "200":
+          description: The order
+          content: {application/json: {schema: {$ref: "#/components/schemas/Order"}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/orders/{id}/status:
+    post:
+      tags: [Orders]
+      summary: Move an order to its next status
+      description: |
+        | From | To | Who |
+        |---|---|---|
+        | PLACED | ACCEPTED | automatic when paid |
+        | ACCEPTED | READY | restaurant, admin |
+        | READY | PICKED_UP | assigned rider |
+        | PICKED_UP | DELIVERED | assigned rider |
+        | PLACED | CANCELLED | customer, restaurant, admin |
+        | ACCEPTED | CANCELLED | restaurant, admin |
+        | READY, PICKED_UP | CANCELLED | admin |
+
+        Asking for the status the order already has returns 200 and changes nothing.
+        403 means your role can never set that status; 409 means not from the current one.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/OrderID"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {$ref: "#/components/schemas/OrderStatus"}
+                reason: {type: string, maxLength: 500}
+      responses:
+        "200":
+          description: The updated order
+          content: {application/json: {schema: {$ref: "#/components/schemas/Order"}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Signed event from the payment provider
+      description: |
+        `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`
+
+        A valid `payment.succeeded` marks the order paid and moves it to `ACCEPTED`. A repeated
+        event id returns `"duplicate": true` and changes nothing. Timestamps more than
+        5 minutes off are rejected. Other event types are acknowledged and ignored.
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: {type: string, example: evt_1}
+                type: {type: string, example: payment.succeeded}
+                data:
+                  type: object
+                  required: [order_id, amount]
+                  properties:
+                    order_id: {type: string, format: uuid}
+                    amount: {type: number, description: Rupees; must equal the order total, example: 280}
+      responses:
+        "200":
+          description: Received
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received, duplicate]
+                properties:
+                  received: {type: boolean}
+                  duplicate: {type: boolean}
+                  order: {$ref: "#/components/schemas/Order"}
+        "400":
+          description: "`BAD_SIGNATURE_HEADER`, `MALFORMED_JSON` or `VALIDATION_FAILED`"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "401":
+          description: "`INVALID_SIGNATURE` or `STALE_SIGNATURE`"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422":
+          description: "`AMOUNT_MISMATCH`; the order can still be paid"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
   /api/eval/actors:
     post:
       tags: [Test hooks]
@@ -146,7 +366,45 @@ paths:
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    OrderID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
   schemas:
+    OrderStatus: {type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]}
+    Order:
+      type: object
+      required: [id, status, total, payment_status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {$ref: "#/components/schemas/OrderStatus"}
+        total: {type: number, description: Rupees, example: 280}
+        payment_status: {type: string, enum: [PENDING, PAID, REFUND_PENDING]}
+        customer_id: {type: string, format: uuid}
+        restaurant_id: {type: string, format: uuid}
+        rider_id: {type: [string, "null"], format: uuid}
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              menu_item_id: {type: string, format: uuid}
+              name: {type: string}
+              qty: {type: integer}
+              price: {type: number}
+        items_total: {type: number}
+        delivery_fee: {type: number}
+        surge_multiplier: {type: number}
+        drop: {type: object, properties: {lat: {type: number}, lng: {type: number}}}
+        delay_reason: {type: [string, "null"]}
+        created_at: {type: string, format: date-time}
+        paid_at: {type: [string, "null"], format: date-time}
+        accepted_at: {type: [string, "null"], format: date-time}
+        ready_at: {type: [string, "null"], format: date-time}
+        assigned_at: {type: [string, "null"], format: date-time}
+        picked_up_at: {type: [string, "null"], format: date-time}
+        delivered_at: {type: [string, "null"], format: date-time}
+        cancelled_at: {type: [string, "null"], format: date-time}
+        updated_at: {type: string, format: date-time}
     Role: {type: string, enum: [customer, restaurant, rider, admin]}
     Session:
       type: object
@@ -175,14 +433,17 @@ components:
             request_id: {type: string}
   responses:
     BadRequest:
-      description: "`VALIDATION_FAILED` (details: field → reason) or `MALFORMED_JSON`"
+      description: "`VALIDATION_FAILED` (details: field → reason), `MALFORMED_JSON` or `IDEMPOTENCY_KEY_REQUIRED`"
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unauthenticated:
       description: "`UNAUTHENTICATED` or `INVALID_CREDENTIALS`"
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Forbidden:
+      description: "`FORBIDDEN`: your role can't do this"
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     NotFound:
       description: "`NOT_FOUND`"
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`EMAIL_TAKEN`"
+      description: "`EMAIL_TAKEN`, `INVALID_TRANSITION` or `PAYMENT_PENDING`"
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}

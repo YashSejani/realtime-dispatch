@@ -1,0 +1,86 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/YashSejani/realtime-dispatch/internal/auth"
+	"github.com/YashSejani/realtime-dispatch/internal/config"
+	"github.com/YashSejani/realtime-dispatch/internal/eval"
+	"github.com/YashSejani/realtime-dispatch/internal/events"
+	"github.com/YashSejani/realtime-dispatch/internal/orders"
+	"github.com/YashSejani/realtime-dispatch/internal/payments"
+	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
+	"github.com/YashSejani/realtime-dispatch/internal/riders"
+	"github.com/YashSejani/realtime-dispatch/internal/store"
+)
+
+// Build connects to Postgres and Redis, prepares the database and wires the modules.
+func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error) {
+	// Neon may be asleep on boot, so give the first connection time to wake it.
+	bootCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	if err != nil {
+		st.Pool.Close()
+		return nil, nil, errors.New("REDIS_URL is not a valid Redis URL")
+	}
+	rdb := redis.NewClient(redisOpts)
+	cleanup := func() {
+		_ = rdb.Close()
+		st.Pool.Close()
+	}
+
+	tokens := auth.NewTokens(cfg.JWTSecret)
+	authSvc, err := auth.NewService(st, tokens)
+	if err == nil {
+		err = prepare(bootCtx, cfg, st, rdb, authSvc)
+	}
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+
+	publisher := events.NewPublisher(rdb)
+	deps := Deps{
+		Tokens:      tokens,
+		Auth:        authSvc,
+		Orders:      orders.NewService(st, publisher),
+		Restaurants: restaurants.NewHandler(st),
+		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
+		Checks: map[string]func(context.Context) error{
+			"postgres": st.Pool.Ping,
+			"redis":    func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
+		},
+	}
+	if cfg.EvalEnabled {
+		deps.Eval = eval.NewHandler(st, tokens, riders.NewPresence(rdb))
+	}
+	return NewRouter(deps), cleanup, nil
+}
+
+func prepare(ctx context.Context, cfg config.Config, st *store.Store, rdb *redis.Client, authSvc *auth.Service) error {
+	if err := st.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		return fmt.Errorf("redis: %w", err)
+	}
+	if cfg.AdminEmail == "" {
+		return nil
+	}
+	if err := authSvc.SeedAdmin(ctx, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+		return fmt.Errorf("seed admin: %w", err)
+	}
+	return nil
+}

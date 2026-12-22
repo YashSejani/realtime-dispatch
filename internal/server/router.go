@@ -15,15 +15,21 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/httpx"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx/apierr"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx/reqid"
+	"github.com/YashSejani/realtime-dispatch/internal/orders"
+	"github.com/YashSejani/realtime-dispatch/internal/payments"
+	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 )
 
 //go:embed docs.html
 var docsHTML []byte
 
 type Deps struct {
-	Tokens *auth.Tokens
-	Auth   *auth.Service
-	Eval   *eval.Handler // nil when EVAL_ENABLED is off
+	Tokens      *auth.Tokens
+	Auth        *auth.Service
+	Orders      *orders.Service
+	Restaurants *restaurants.Handler
+	Webhook     *payments.Webhook
+	Eval        *eval.Handler // nil when EVAL_ENABLED is off
 	// Checks are run by /readyz: name → ping.
 	Checks map[string]func(context.Context) error
 }
@@ -45,6 +51,16 @@ func NewRouter(d Deps) *chi.Mux {
 		r.Post("/auth/register", httpx.Handle(d.Auth.Register))
 		r.Post("/auth/login", httpx.Handle(d.Auth.Login))
 		r.With(auth.RequireRole()).Get("/me", httpx.Handle(d.Auth.Me))
+
+		// Which role may set which status is decided by the state machine, not here.
+		r.With(auth.RequireRole(auth.Customer)).Post("/orders", httpx.Handle(d.Orders.Create))
+		r.With(auth.RequireRole()).Get("/orders", httpx.Handle(d.Orders.List))
+		r.With(auth.RequireRole()).Get("/orders/{id}", httpx.Handle(d.Orders.Get))
+		r.With(auth.RequireRole()).Post("/orders/{id}/status", httpx.Handle(d.Orders.SetStatus))
+		r.With(auth.RequireRole()).Get("/restaurants", httpx.Handle(d.Restaurants.List))
+
+		// No token: the signature proves who is calling.
+		r.Post("/payments/webhook", httpx.Handle(d.Webhook.Handle))
 
 		if d.Eval != nil {
 			r.Post("/eval/actors", httpx.Handle(d.Eval.CreateActors))

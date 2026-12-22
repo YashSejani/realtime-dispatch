@@ -15,6 +15,7 @@ type Config struct {
 	RedisURL      string
 	Port          string
 	JWTSecret     string
+	WebhookSecret string
 	AdminEmail    string
 	AdminPassword string
 	EvalEnabled   bool
@@ -26,6 +27,7 @@ func Load() (Config, error) {
 		RedisURL:      os.Getenv("REDIS_URL"),
 		Port:          os.Getenv("PORT"),
 		JWTSecret:     os.Getenv("JWT_SECRET"),
+		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
 		AdminEmail:    strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 	}
@@ -43,6 +45,10 @@ func Load() (Config, error) {
 	}
 	if len(c.JWTSecret) < 32 {
 		errs = append(errs, errors.New("JWT_SECRET must be at least 32 characters"))
+	}
+	if c.WebhookSecret == "" {
+		// An empty secret would let anyone sign a payment.
+		errs = append(errs, errors.New("WEBHOOK_SECRET is required"))
 	}
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		errs = append(errs, errors.New("set both ADMIN_EMAIL and ADMIN_PASSWORD, or neither"))
