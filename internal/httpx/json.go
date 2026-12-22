@@ -49,9 +49,11 @@ func WriteJSON(w http.ResponseWriter, status int, v any) error {
 
 // Decode reads one JSON object into T and validates its struct tags. Unknown
 // fields are ignored on purpose (lenient input, strict validation).
-func Decode[T any](r *http.Request) (T, error) {
+func Decode[T any](r *http.Request) (T, error) { return DecodeFrom[T](r.Body) }
+
+func DecodeFrom[T any](body io.Reader) (T, error) {
 	var v T
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(body)
 	if err := dec.Decode(&v); err != nil {
 		return v, decodeError(err)
 	}
@@ -116,14 +118,21 @@ func Validate(v any) error {
 
 func reason(f validator.FieldError) string {
 	unit := ""
-	if f.Kind() == reflect.String {
+	switch f.Kind() {
+	case reflect.String:
 		unit = " characters"
+	case reflect.Slice:
+		unit = " item(s)"
 	}
 	switch f.Tag() {
 	case "required":
 		return "is required"
 	case "email":
 		return "must be a valid email address"
+	case "uuid_rfc4122":
+		return "must be a UUID"
+	case "gt":
+		return "must be more than " + f.Param()
 	case "gte", "min":
 		return "must be at least " + f.Param() + unit
 	case "lte", "max":
