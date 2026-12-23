@@ -15,7 +15,7 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 | M1 | Auth, roles, validation, one error format, docs | ✅ |
 | M2 | Order state machine, idempotent creation | ✅ |
 | M3 | Rider locations, offline detection | ✅ |
-| M4 | Dispatch | ⏳ |
+| M4 | Dispatch | ✅ |
 | M5 | Live tracking and ETA | ⏳ |
 | M6 | Payment webhook | ✅ |
 | M7 | AI support, delay reasons | ⏳ |
@@ -63,3 +63,4 @@ Then send a token as `Authorization: Bearer <token>`. You can also create your o
 | 1 | Claude Code wrote the skeleton, schema, auth, eval hook, tests and deploy files | _to be filled in after my review_ |
 | 2 | Claude Code wrote orders, the state machine, idempotency, the payment webhook and race tests | _to be filled in after my review_ |
 | 3 | Claude Code wrote rider locations, offline detection and the Redis rebuild on boot, and corrected three gaps in the design (ARCHITECTURE.md §16, 22–24) | _to be filled in after my review_ |
+| 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | _to be filled in after my review_ |

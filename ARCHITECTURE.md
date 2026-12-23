@@ -244,9 +244,9 @@ Every transaction that touches more than one of these tables locks rows in the s
 | `order:{id}:route` | HASH pickup lat/lng, drop lat/lng, status, ready_at | lets a ping compute ETA without touching Postgres | from `orders` on the same query |
 | `dispatch` | STREAM (`MAXLEN ~ 10000`), group `dispatchers` | dispatch jobs | reconciler re-enqueues READY unassigned orders |
 | `dispatch:delayed` | ZSET (score = due ms) | backoff when no rider is free | reconciler covers it |
-| `dispatch:lock:{order}` | STRING, `NX PX 10000` | stops two workers doing the same job at once (optimization only) | n/a |
 | `offers:deadlines` | ZSET (score = expires ms) | 30 s timers | from `offers` where status = PENDING |
 | `order:{id}` | Pub/Sub channel | tracking events | n/a |
+| `bg:alive` | STRING | set once Redis was filled from Postgres; if it's missing, Redis was wiped and is rebuilt | n/a |
 | `bg:dirty` | STRING | "something changed" flag that wakes the Postgres-reading loops (§13) | n/a |
 | `rl:{scope}:{sub}` | token bucket | rate limit (bonus) | n/a |
 
@@ -416,7 +416,7 @@ sequenceDiagram
     API->>RQ: XADD dispatch {order_id} (after commit)
     W->>RQ: XREADGROUP dispatchers
     W->>PG: load order (still READY, unassigned, no pending offer?)
-    W->>RQ: GEOSEARCH riders:geo ... COUNT 50
+    W->>RQ: GEOSEARCH riders:geo ... COUNT 500
     W->>PG: one query: which candidates are ONLINE with free capacity
     loop candidates (best score first)
         W->>PG: TX: lock order, reserve rider slot, INSERT offer(expires = now()+30s)
@@ -430,11 +430,11 @@ sequenceDiagram
     API->>RQ: SADD rider:{id}:orders, HSET order:{id}:route, PUBLISH assigned
 ```
 
-A pool of `DISPATCH_WORKERS` (default 8) goroutines reads the stream with `XREADGROUP BLOCK 5s COUNT 10`.
+One reader goroutine (`XREADGROUP BLOCK 2s COUNT 10`) hands jobs to a pool of `DISPATCH_WORKERS` (default 8) goroutines, so waiting for work takes one Redis connection and not one per worker.
 
 ### Rider selection
 
-1. `GEOSEARCH riders:geo FROMLONLAT <restaurant> BYRADIUS r km ASC COUNT 50 WITHDIST`, with radius steps of 3 → 5 → 8 km by `dispatch_attempts`.
+1. `GEOSEARCH riders:geo FROMLONLAT <restaurant> BYRADIUS r km ASC COUNT 500`, widening from 3 to 5 to 8 km within the same job until a rider is free, so no order waits just because its rider is 4 km away.
 2. Filter in **one** query that keeps distance order:
    ```sql
    SELECT id, capacity, load FROM riders
@@ -444,7 +444,8 @@ A pool of `DISPATCH_WORKERS` (default 8) goroutines reads the stream with `XREAD
    ```
    Riders who timed out on this order are skipped for 3 minutes, not forever. (v1 excluded them forever, so with a small rider pool an order could starve once every nearby rider had timed out once.) Also drop riders stale in `lastseen`. The capacity check here is advisory; the reservation re-checks it.
 3. Score = `distance_km − batching_bonus` (bonus, below). Try candidates best-first until a reservation succeeds.
-4. If nobody is available: in Postgres `dispatch_attempts += 1, delay_reason = 'NO_RIDER_AVAILABLE'`; `ZADD dispatch:delayed` with backoff 5 s, 10 s, 20 s, capped at 30 s. The delayed loop moves due jobs back into the stream.
+4. If nobody is available: in Postgres `dispatch_attempts += 1, delay_reason = 'NO_RIDER_AVAILABLE'`; `ZADD dispatch:delayed` with backoff 5 s, 10 s, 20 s, capped at 30 s. The delayed loop moves due jobs back into the stream, but only while at least one rider is online: without riders a retry can't succeed, and it would keep Neon awake for nothing.
+5. After 15 minutes as `READY` we stop looking. The order stays `READY` with `NO_RIDER_AVAILABLE` for ops to handle. Otherwise a forgotten order would take a slot from the next rider who comes online, hours later.
 
 ### Reservation: "never more than capacity"
 
@@ -492,7 +493,7 @@ Response: `200` with the order JSON. The rider's `load` is unchanged on accept b
 2. Accepting is a conditional update (`status='PENDING' AND expires_at > now()`) under the order's row lock, and the order update requires `rider_id IS NULL`.
 3. `one_accepted_offer_per_order` is a unique index, so a second accepted offer is a constraint violation even if 1 and 2 had bugs.
 
-A Redis lock (`SET dispatch:lock:{order} NX PX 10000`) only stops two workers from doing duplicate work on the same job. **Correctness never depends on it.**
+There is **no Redis lock**. If the queue delivers a job twice, the second worker waits for the order's row lock, then hits `one_pending_offer_per_order` and rolls back.
 
 ### Offer timeout: "what if the rider accepts after 30 s?"
 
@@ -520,9 +521,9 @@ If an assigned rider disappears before pickup, an admin can `POST /api/admin/ord
 
 ### Reliability
 
-- **Lost queue message** (a crash between commit and `XADD`): the reconciler re-enqueues `READY AND rider_id IS NULL AND no PENDING offer` orders whose `ready_at` is older than 10 s. This is the cheap alternative to a transactional outbox.
+- **Lost queue message** (a crash between commit and `XADD`): the reconciler re-enqueues `READY AND rider_id IS NULL AND no PENDING offer` orders whose `ready_at` is older than 10 s, unless a retry is already scheduled or the stream still has work. It also restores the timer of every PENDING offer: a crash between saving an offer and its `ZADD` would otherwise leave an offer that never expires and blocks its order. This is the cheap alternative to a transactional outbox.
 - **Worker crash mid-job:** the message stays in the PEL; `XAUTOCLAIM` reclaims messages idle for more than 30 s.
-- **Redis wiped:** on boot, rebuild `offers:deadlines`, `rider:{id}:orders` and `order:{id}:route` from Postgres. The reconciler refills the stream.
+- **Redis wiped:** on boot, or when `bg:alive` is missing, rebuild `offers:deadlines`, `rider:{id}:orders` and `order:{id}:route` from Postgres. The reconciler refills the stream.
 - **Stream size:** `XADD … MAXLEN ~ 10000` and `XACK` + `XDEL` keep the free Redis instance's memory flat.
 
 ### Bonus: batching, surge, rate limiting
@@ -736,7 +737,7 @@ flowchart LR
 - **Free-tier rules this design follows:**
   - **Render free web service** sleeps after 15 min without traffic, so cron-job.org hits `/healthz` every 10 min. One service running all month uses ~744 of the 750 free instance hours, so **only one free web service** may run in the workspace.
   - **Render free Postgres** expires after 30 days, before 31 Jan, hence Neon.
-  - **Neon free** has a monthly compute allowance per project and scales to zero after 5 min idle; a compute that never idles burns through the allowance and is suspended until next month. So: set the compute size to the minimum (0.25 CU, autoscaling off). `/healthz` never touches Postgres. The background loops are **Redis-gated**: the expiry loop reads only `offers:deadlines`; the offline loop only writes Postgres when it removes someone; the reconciler and delay classifier only query Postgres when `bg:dirty` is set (any order write sets it with a 10-min TTL) and otherwise run once every 10 min. An idle system therefore lets Neon sleep. Check the current Free limits on Neon's limits page during setup.
+  - **Neon free** has a monthly compute allowance per project and scales to zero after 5 min idle; a compute that never idles burns through the allowance and is suspended until next month. So: set the compute size to the minimum (0.25 CU, autoscaling off). `/healthz` never touches Postgres. The background loops are **Redis-gated**: the expiry loop reads only `offers:deadlines`; the offline loop only writes Postgres when it removes someone; the reconciler and delay classifier only query Postgres when `bg:dirty` is set (any order write sets it with a 10-min TTL) and don't run otherwise. An idle system therefore lets Neon sleep. Check the current Free limits on Neon's limits page during setup.
   - **Neon connection:** use the **direct (non-pooled)** connection string. pgx caches prepared statements per connection, which breaks behind PgBouncer's transaction mode; the direct URL with `pgxpool` `MaxConns=10` avoids that.
   - **Render Key Value free:** one instance per workspace, memory only, restarts lose data, which this design tolerates (§3).
 - **Graceful shutdown:** on SIGTERM, stop accepting connections, send SSE clients a final comment and close them, let workers finish the current job and skip `XACK` for unfinished ones so they're reclaimed, then close pools.
@@ -805,3 +806,10 @@ flowchart LR
 | 22 | The offline sweep compared the DB clock with a time taken from the app clock; a few ms of difference could leave a silent rider `ONLINE` in Postgres forever | Compare with the time of the rider's last ping (§6; found in Phase 3) |
 | 23 | If the `ONLINE` write failed, every later ping looked like "already online", so the rider stayed `OFFLINE` in Postgres | Undo the Redis part, so the next ping retries (§6; found in Phase 3) |
 | 24 | `GEOADD` before `ZADD` let a sweep in between remove the position of a rider who had just pinged | `ZADD` first (§6; found in Phase 3) |
+| 25 | An order without a rider was retried every 30 s forever, which would keep Neon awake all month | Retries only while a rider is online (§7; found in Phase 4) |
+| 26 | Forgotten `READY` orders would be offered to riders who come online hours later and fill their slots | Stop looking after 15 minutes and leave the order to ops (§7; found in Phase 4) |
+| 27 | A crash between saving an offer and its Redis timer left an offer that never expires | The reconciler restores timers from Postgres (§7; found in Phase 4) |
+| 28 | Redis wiped while the server runs was only noticed on the next boot | `bg:alive` marker (§3, §7; found in Phase 4) |
+| 29 | The radius grew only with each attempt, so a rider 4 km away was asked 5 s late; with `COUNT 50`, 50 busy riders nearby could hide a free one | Widen within one job, `COUNT 500` (§7; found in Phase 4) |
+| 30 | The reconciler's idle run every 10 min would keep Neon awake about half the time | Runs only after changes or failures (§13; found in Phase 4) |
+| 31 | The Redis job lock added a failure mode and no safety | Removed; the row lock and the unique index already cover it (§7; found in Phase 4) |
