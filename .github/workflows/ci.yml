@@ -1,0 +1,61 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod}
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet -tags=integration ./...
+      - run: go test -race ./...
+
+  races:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod}
+      # Starts its own Postgres and Redis in Docker.
+      - run: go test -race -tags=integration ./tests/integration/...
+
+  simulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/dispatch?sslmode=disable
+      REDIS_URL: redis://localhost:6379
+      WEBHOOK_SECRET: whsec_aiopen_r2_test
+      EVAL_ENABLED: "true"
+      ADMIN_EMAIL: admin@tomato.test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod}
+      - name: Make throwaway secrets
+        run: |
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "ADMIN_PASSWORD=$(openssl rand -hex 12)" >> "$GITHUB_ENV"
+      - run: docker compose up -d --wait
+      - name: Start the server
+        run: |
+          go build -race -o server ./cmd/server
+          ./server > server.log 2>&1 &
+          timeout 60 sh -c 'until curl -fs localhost:8080/readyz; do sleep 1; done'
+      - run: ./scripts/smoke.sh http://localhost:8080
+      - run: go run ./cmd/simulator -orders 100 -riders 40 -duration 40s
+      - name: Server errors
+        if: always()
+        run: "! grep -E '\"level\":\"ERROR\"|DATA RACE' server.log"
