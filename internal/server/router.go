@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/YashSejani/realtime-dispatch/api"
+	"github.com/YashSejani/realtime-dispatch/internal/admin"
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
 	"github.com/YashSejani/realtime-dispatch/internal/dispatch"
 	"github.com/YashSejani/realtime-dispatch/internal/eval"
@@ -33,6 +34,7 @@ type Deps struct {
 	Riders      *riders.Service
 	Dispatch    *dispatch.Service
 	Webhook     *payments.Webhook
+	Admin       *admin.Handler
 	Eval        *eval.Handler // nil when EVAL_ENABLED is off
 	// Checks are run by /readyz: name → ping.
 	Checks map[string]func(context.Context) error
@@ -67,6 +69,8 @@ func NewRouter(d Deps) *chi.Mux {
 		r.With(auth.RequireRole(auth.Rider, auth.Admin)).Get("/riders/{id}/offers", httpx.Handle(d.Dispatch.ListOffers))
 		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/offers/{offerId}/accept", httpx.Handle(d.Dispatch.Accept))
 		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/offers/{offerId}/reject", httpx.Handle(d.Dispatch.Reject))
+
+		r.With(auth.RequireRole(auth.Admin)).Get("/admin/invariants", httpx.Handle(d.Admin.Invariants))
 
 		// No token: the signature proves who is calling.
 		r.Post("/payments/webhook", httpx.Handle(d.Webhook.Handle))

@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,11 +68,6 @@ func answerOffer(t *testing.T, r actor, offer, answer string) reply {
 	return call(t, "POST", "/api/riders/"+r.ID+"/offers/"+offer+"/"+answer, r.Token, nil)
 }
 
-func adminToken(t *testing.T) string {
-	t.Helper()
-	return call(t, "POST", "/api/auth/login", "", map[string]string{"email": adminEmail, "password": adminPassword}).want(t, 200, "").str("token")
-}
-
 func exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
@@ -88,21 +84,45 @@ func load(t *testing.T, r actor) int { return count(t, "SELECT load FROM riders 
 // checkInvariants looks at the whole database: these must hold at any moment.
 func checkInvariants(t *testing.T) {
 	t.Helper()
-	for name, sql := range map[string]string{
-		"orders with two accepted offers": `SELECT count(*) FROM (SELECT 1 FROM offers WHERE status = 'ACCEPTED' GROUP BY order_id HAVING count(*) > 1) x`,
-		"riders over capacity":            `SELECT count(*) FROM riders WHERE load > capacity`,
-		"riders whose load is wrong": `SELECT count(*) FROM riders r WHERE load <>
-			(SELECT count(*) FROM offers WHERE rider_id = r.id AND status = 'PENDING') +
-			(SELECT count(*) FROM orders WHERE rider_id = r.id AND status IN ('READY', 'PICKED_UP'))`,
-		"orders whose rider didn't accept": `SELECT count(*) FROM orders o WHERE rider_id IS NOT NULL AND NOT EXISTS
-			(SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.rider_id = o.rider_id AND f.status = 'ACCEPTED')`,
-		"offers for finished orders": `SELECT count(*) FROM offers f JOIN orders o ON o.id = f.order_id
-			WHERE f.status = 'PENDING' AND (o.status <> 'READY' OR o.rider_id IS NOT NULL)`,
-	} {
-		if n := count(t, sql); n != 0 {
-			t.Errorf("%d %s", n, name)
+	r := call(t, "GET", "/api/admin/invariants", admin(), nil).want(t, 200, "")
+	if r.body["ok"] != true {
+		t.Errorf("broken invariants: %v", r.body["violations"])
+	}
+}
+
+// admin logs in once: checking a password is slow on purpose.
+var admin = sync.OnceValue(func() string {
+	return call(&testing.T{}, "POST", "/api/auth/login", "", map[string]string{"email": adminEmail, "password": adminPassword}).str("token")
+})
+
+func TestSafetyReportFindsProblems(t *testing.T) {
+	w := newWorld(t)
+	order := w.readyOrder(t)
+	rider, other, offer := w.waitForOffer(t, order)
+	answerOffer(t, rider, offer, "accept").want(t, 200, "")
+	checkInvariants(t)
+	broken := func(name string) {
+		t.Helper()
+		r := call(t, "GET", "/api/admin/invariants", admin(), nil).want(t, 200, "")
+		if r.body["ok"] != false || r.body["violations"].(map[string]any)[name] == 0.0 {
+			t.Errorf("%s not found: %v", name, r.body)
 		}
 	}
+
+	exec(t, "UPDATE riders SET load = 0 WHERE id = $1", rider.ID)
+	broken("wrong_rider_loads")
+	exec(t, "UPDATE riders SET load = 1 WHERE id = $1", rider.ID)
+
+	exec(t, "UPDATE orders SET rider_id = $1 WHERE id = $2", other.ID, order)
+	broken("riders_without_accept")
+	exec(t, "UPDATE orders SET rider_id = $1 WHERE id = $2", rider.ID, order)
+
+	exec(t, "UPDATE orders SET payment_status = 'PENDING' WHERE id = $1", order)
+	broken("unpaid_orders_moving")
+	exec(t, "UPDATE orders SET payment_status = 'PAID' WHERE id = $1", order)
+	checkInvariants(t)
+
+	call(t, "GET", "/api/admin/invariants", rider.Token, nil).want(t, 403, "FORBIDDEN")
 }
 
 func TestDeliveryFromReadyToDelivered(t *testing.T) {
@@ -114,7 +134,7 @@ func TestDeliveryFromReadyToDelivered(t *testing.T) {
 	}
 
 	call(t, "GET", "/api/riders/"+rider.ID+"/offers", other.Token, nil).want(t, 403, "FORBIDDEN")
-	call(t, "GET", "/api/riders/"+rider.ID+"/offers", adminToken(t), nil).want(t, 200, "")
+	call(t, "GET", "/api/riders/"+rider.ID+"/offers", admin(), nil).want(t, 200, "")
 	answerOffer(t, actor{rider.ID, other.Token}, offer, "accept").want(t, 403, "FORBIDDEN")
 	answerOffer(t, other, offer, "accept").want(t, 404, "NOT_FOUND")
 	answerOffer(t, rider, uuid.NewString(), "accept").want(t, 404, "NOT_FOUND")
@@ -244,7 +264,7 @@ func TestIgnoredOfferGoesToTheNextRider(t *testing.T) {
 
 func TestAcceptRacingTheDeadline(t *testing.T) {
 	w := newWorldWith(t, 1, 5)
-	rider, admin, d := w.Riders[0], adminToken(t), dispatcher()
+	rider, admin, d := w.Riders[0], admin(), dispatcher()
 	acceptedN, expiredN := 0, 0
 	for i := range 40 {
 		order := w.readyOrder(t)
@@ -288,7 +308,7 @@ func TestAcceptRacingTheDeadline(t *testing.T) {
 
 func TestCancelRacingAccept(t *testing.T) {
 	w := newWorldWith(t, 1, 5)
-	rider, admin := w.Riders[0], adminToken(t)
+	rider, admin := w.Riders[0], admin()
 	for range 20 {
 		order := w.readyOrder(t)
 		_, _, offer := w.waitForOffer(t, order)

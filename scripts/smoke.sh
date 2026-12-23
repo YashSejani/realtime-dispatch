@@ -68,7 +68,7 @@ call GET /api/me;                      check "no token" 401 '.error.code == "UNA
 call GET /api/me "" "not.a.token";     check "bad token uses the error format" 401 "$ERR"
 if [ -n "${ADMIN_EMAIL:-}" ] && [ -n "${ADMIN_PASSWORD:-}" ]; then
   call POST /api/auth/login "$(jq -nc --arg e "$ADMIN_EMAIL" --arg p "$ADMIN_PASSWORD" '{email:$e,password:$p}')"
-  check "admin login" 200 '.role == "admin"'
+  check "admin login" 200 '.role == "admin"'; ADMIN=$(jq -r '.token // empty' <<<"$BODY")
 else
   echo "skip  admin login (ADMIN_EMAIL / ADMIN_PASSWORD not set)"
 fi
@@ -155,6 +155,12 @@ call POST "/api/riders/$ASKED_ID/offers/$OFFER/accept" "" "$ASKED"; check "and a
 # Finish it, so nothing is left behind.
 call POST "/api/orders/$ORDER2/status" '{"status":"PICKED_UP"}' "$ASKED"
 call POST "/api/orders/$ORDER2/status" '{"status":"DELIVERED"}' "$ASKED"; check "second order delivered" 200 '.status == "DELIVERED"'
+
+echo "== safety"
+call GET /api/admin/invariants "" "$CUSTOMER"; check "safety report is for admins" 403 '.error.code == "FORBIDDEN"'
+if [ -n "${ADMIN:-}" ]; then
+  call GET /api/admin/invariants "" "$ADMIN"; check "no broken promises in the whole database" 200 '.ok and .checked.orders > 0'
+fi
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

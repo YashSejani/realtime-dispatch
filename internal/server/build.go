@@ -10,6 +10,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/YashSejani/realtime-dispatch/internal/admin"
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
 	"github.com/YashSejani/realtime-dispatch/internal/config"
 	"github.com/YashSejani/realtime-dispatch/internal/dispatch"
@@ -75,6 +76,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		Riders:      riderSvc,
 		Dispatch:    dispatchSvc,
 		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
+		Admin:       admin.NewHandler(st),
 		Checks: map[string]func(context.Context) error{
 			"postgres": st.Pool.Ping,
 			"redis":    func(ctx context.Context) error { return rdb.Ping(ctx).Err() },

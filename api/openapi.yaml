@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Order dispatch and live tracking backend.
 
@@ -17,6 +17,7 @@ tags:
   - name: Orders
   - name: Riders
   - name: Payments
+  - name: Admin
   - name: Test hooks
   - name: System
 security: []
@@ -344,6 +345,30 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "410": {$ref: "#/components/responses/Gone"}
+  /api/admin/invariants:
+    get:
+      tags: [Admin]
+      summary: Safety report on the live data
+      description: |
+        Counts everything that must never happen, over the whole database and in one
+        snapshot. `ok` is true if every count is 0.
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: The report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  violations:
+                    type: object
+                    additionalProperties: {type: integer}
+                    example: {double_assignments: 0, riders_over_capacity: 0, wrong_rider_loads: 0, riders_without_accept: 0, offers_on_settled_orders: 0, unpaid_orders_moving: 0}
+                  checked: {type: object, properties: {orders: {type: integer}, riders: {type: integer}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
   /api/payments/webhook:
     post:
       tags: [Payments]
