@@ -18,6 +18,7 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/orders"
 	"github.com/YashSejani/realtime-dispatch/internal/payments"
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
+	"github.com/YashSejani/realtime-dispatch/internal/riders"
 )
 
 //go:embed docs.html
@@ -28,6 +29,7 @@ type Deps struct {
 	Auth        *auth.Service
 	Orders      *orders.Service
 	Restaurants *restaurants.Handler
+	Riders      *riders.Service
 	Webhook     *payments.Webhook
 	Eval        *eval.Handler // nil when EVAL_ENABLED is off
 	// Checks are run by /readyz: name → ping.
@@ -58,6 +60,8 @@ func NewRouter(d Deps) *chi.Mux {
 		r.With(auth.RequireRole()).Get("/orders/{id}", httpx.Handle(d.Orders.Get))
 		r.With(auth.RequireRole()).Post("/orders/{id}/status", httpx.Handle(d.Orders.SetStatus))
 		r.With(auth.RequireRole()).Get("/restaurants", httpx.Handle(d.Restaurants.List))
+
+		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/location", httpx.Handle(d.Riders.UpdateLocation))
 
 		// No token: the signature proves who is calling.
 		r.Post("/payments/webhook", httpx.Handle(d.Webhook.Handle))

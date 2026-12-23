@@ -67,13 +67,13 @@ type response struct {
 }
 
 type Handler struct {
-	store    *store.Store
-	tokens   *auth.Tokens
-	presence *riders.Presence
+	store  *store.Store
+	tokens *auth.Tokens
+	riders *riders.Service
 }
 
-func NewHandler(s *store.Store, t *auth.Tokens, p *riders.Presence) *Handler {
-	return &Handler{store: s, tokens: t, presence: p}
+func NewHandler(s *store.Store, t *auth.Tokens, rs *riders.Service) *Handler {
+	return &Handler{store: s, tokens: t, riders: rs}
 }
 
 func (h *Handler) CreateActors(w http.ResponseWriter, r *http.Request) error {
@@ -121,7 +121,7 @@ func (h *Handler) CreateActors(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	// After commit, so Redis never lists a rider that Postgres doesn't have.
-	if err := h.presence.SeedOnline(ctx, b.now, b.positions); err != nil {
+	if err := h.riders.SeedOnline(ctx, b.now, b.positions); err != nil {
 		return err
 	}
 	return httpx.WriteJSON(w, http.StatusCreated, b.out)

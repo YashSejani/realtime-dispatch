@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -20,7 +21,9 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/store"
 )
 
-// Build connects to Postgres and Redis, prepares the database and wires the modules.
+// Build connects to Postgres and Redis, prepares them, wires the modules and starts
+// the background loops. The returned function stops the loops, waits for them and
+// closes the connections.
 func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error) {
 	// Neon may be asleep on boot, so give the first connection time to wake it.
 	bootCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -36,15 +39,23 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		return nil, nil, errors.New("REDIS_URL is not a valid Redis URL")
 	}
 	rdb := redis.NewClient(redisOpts)
+	loopCtx, stopLoops := context.WithCancel(ctx)
+	var loops sync.WaitGroup
 	cleanup := func() {
+		stopLoops()
+		loops.Wait() // they use the connections closed below
 		_ = rdb.Close()
 		st.Pool.Close()
 	}
 
 	tokens := auth.NewTokens(cfg.JWTSecret)
+	riderSvc := riders.NewService(st, rdb)
 	authSvc, err := auth.NewService(st, tokens)
 	if err == nil {
 		err = prepare(bootCtx, cfg, st, rdb, authSvc)
+	}
+	if err == nil {
+		err = riderSvc.Rebuild(bootCtx)
 	}
 	if err != nil {
 		cleanup()
@@ -57,6 +68,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		Auth:        authSvc,
 		Orders:      orders.NewService(st, publisher),
 		Restaurants: restaurants.NewHandler(st),
+		Riders:      riderSvc,
 		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
 		Checks: map[string]func(context.Context) error{
 			"postgres": st.Pool.Ping,
@@ -64,8 +76,9 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		},
 	}
 	if cfg.EvalEnabled {
-		deps.Eval = eval.NewHandler(st, tokens, riders.NewPresence(rdb))
+		deps.Eval = eval.NewHandler(st, tokens, riderSvc)
 	}
+	loops.Go(func() { riderSvc.Run(loopCtx) })
 	return NewRouter(deps), cleanup, nil
 }
 

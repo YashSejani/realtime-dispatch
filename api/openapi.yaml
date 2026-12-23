@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Order dispatch and live tracking backend.
 
@@ -15,6 +15,7 @@ servers:
 tags:
   - name: Auth
   - name: Orders
+  - name: Riders
   - name: Payments
   - name: Test hooks
   - name: System
@@ -247,6 +248,33 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+  /api/riders/{id}/location:
+    post:
+      tags: [Riders]
+      summary: Send the rider's position (every 5 seconds)
+      description: |
+        A rider can only send their own location. The first ping brings a rider online;
+        after 60 seconds without one they go offline and get no new orders.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/RiderID"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties:
+                lat: {type: number, minimum: -85, maximum: 85, example: 12.9716}
+                lng: {type: number, minimum: -180, maximum: 180, example: 77.5946}
+                heading: {type: number, minimum: 0, maximum: 360, description: Degrees}
+                speed: {type: number, minimum: 0, maximum: 150, description: km/h; worked out from the last ping if left out}
+      responses:
+        "204": {description: Saved}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
   /api/payments/webhook:
     post:
       tags: [Payments]
@@ -368,6 +396,7 @@ components:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   parameters:
     OrderID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    RiderID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
     Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
   schemas:
     OrderStatus: {type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]}
