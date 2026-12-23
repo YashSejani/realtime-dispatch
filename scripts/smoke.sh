@@ -45,6 +45,7 @@ check "exact response shape" 201 '
   and (.restaurants | length == 1 and all(keys == ["id","token"]))
   and (.customers | length == 1 and all(keys == ["id","token"]))'
 RIDER=$(jq -r '.riders[0].token // empty' <<<"$BODY"); RIDER_ID=$(jq -r '.riders[0].id // empty' <<<"$BODY")
+RIDER2_ID=$(jq -r '.riders[1].id // empty' <<<"$BODY")
 KITCHEN=$(jq -r '.restaurants[0].token // empty' <<<"$BODY"); KITCHEN_ID=$(jq -r '.restaurants[0].id // empty' <<<"$BODY")
 CUSTOMER=$(jq -r '.customers[0].token // empty' <<<"$BODY")
 call GET /api/me "" "$RIDER"; check "rider token works" 200 ".role == \"rider\" and .id == \"$RIDER_ID\""
@@ -108,6 +109,12 @@ call GET "/api/orders/$ORDER" "" "$CUSTOMER"
 check "replay changed nothing" 200 "$SAME"
 call POST "/api/orders/$ORDER/status" '{"status":"READY"}' "$KITCHEN"; check "restaurant marks READY" 200 '.status == "READY"'
 call GET "/api/orders?status=READY" "" "$CUSTOMER"; check "list my orders" 200 ".orders | map(.id) == [\"$ORDER\"]"
+
+echo "== riders"
+HERE='{"lat":12.9716,"lng":77.5946}'
+call POST "/api/riders/$RIDER_ID/location" "$HERE" "$RIDER"; check "rider sends location" 204
+call POST "/api/riders/$RIDER2_ID/location" "$HERE" "$RIDER"; check "another rider's location" 403 '.error.code == "FORBIDDEN"'
+call POST "/api/riders/$RIDER_ID/location" '{"lat":91,"lng":77.5}' "$RIDER"; check "impossible latitude" 400 '.error.details | keys == ["lat"]'
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

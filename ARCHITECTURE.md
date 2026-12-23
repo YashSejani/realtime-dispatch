@@ -374,18 +374,22 @@ The brief doesn't fix the body of `POST /api/orders`, so the API accepts the rea
 One **pipelined** Redis round-trip, with no Postgres on the hot path:
 
 ```
-GEOADD   riders:geo lng lat {id}
+HMGET    rider:{id}:loc lat lng ts speed   (the previous ping, for the speed)
 ZADD     riders:lastseen now_ms {id}       → returns 1 only if the rider was NOT online
-HSET     rider:{id}:loc lat lng speed heading ts   (speed = EWMA of client speed or of distance/time between pings)
+GEOADD   riders:geo lng lat {id}
+HSET     rider:{id}:loc lat lng ts heading, EXPIRE 1 h
 SMEMBERS rider:{id}:orders
 ```
 
-Then, only if the rider has active orders, a second pipeline: `HGETALL order:{oid}:route` for each, compute the ETA in Go, `PUBLISH order:{oid}` a `location` and an `eta` event.
+`ZADD` comes before `GEOADD` on purpose: if the offline sweep runs between the two, it already sees the fresh time and leaves the rider alone.
 
-- **Coming back online.** `ZADD` returns the number of *new* members. If it returns 1, the rider was offline, and only then do we write Postgres: `UPDATE riders SET status='ONLINE', last_seen_at=now() WHERE id=$1`. So Postgres sees one write per online/offline flip, not one per ping. (v1 bug: pings never wrote Postgres, so a rider swept offline stayed `OFFLINE` in Postgres forever and could never be reserved again.)
-- **Offline detection.** A loop runs every 5 s. A small Lua script finds riders in `riders:lastseen` with score `< now − 60 s` and removes them from `riders:lastseen` and `riders:geo` **only if the score is still stale** (a ping that lands between the read and the removal wins). It returns the removed ids, then: `UPDATE riders SET status='OFFLINE' WHERE id = ANY($1) AND last_seen_at < now() - interval '60 seconds'`. The `last_seen_at` guard means a ping's `ONLINE` write can't be overwritten by a slower sweep.
+Then, only if the rider has active orders, a second step: save the speed (an EWMA of the speed the phone measured, or of distance/time between pings), and for each order read `order:{oid}:route`, compute the ETA in Go and `PUBLISH order:{oid}` a `location` and an `eta` event (Phase 6). Only the ETA uses the speed, so riders without orders cost exactly one round trip.
+
+- **Coming back online.** `ZADD` returns the number of *new* members. If it returns 1, the rider was offline, and only then do we write Postgres: `UPDATE riders SET status='ONLINE', last_seen_at=<ping time> WHERE id=$1`. So Postgres sees one write per online/offline flip, not one per ping. If that write fails, the rider is taken out of Redis again, so the next ping retries it. (v1 bug: pings never wrote Postgres, so a rider swept offline stayed `OFFLINE` in Postgres forever and could never be reserved again.)
+- **Offline detection.** A loop runs every 5 s. A small Lua script finds riders in `riders:lastseen` with score `< now − 60 s` and removes them from `riders:lastseen` and `riders:geo`. Redis runs a script without interruption, so no ping can land between the read and the removal. It returns each removed id **with the time of its last ping**, then one batch UPDATE sets `OFFLINE` where Postgres' `last_seen_at` isn't newer than that time. So a rider who came back in the meantime stays `ONLINE`. Both times come from the app's pings, so a clock difference between the app and the database can't matter. If the UPDATE fails, the riders are kept in memory and retried on the next sweep.
+- **On boot** (`Rebuild`): riders that only one side thinks are online are set offline, and their next ping brings them back; `rider:{id}:orders` and `order:{id}:route` are rebuilt from Postgres.
 - **Belt and braces:** dispatch also re-checks `lastseen` for each candidate, so a rider who went silent 61 s ago but hasn't been swept yet is skipped.
-- **Validation:** lat ∈ [−90, 90], lng ∈ [−180, 180], speed 0–150 km/h. Out-of-range pings are 400, not stored.
+- **Validation:** lat ∈ [−85, 85] (the limit of Redis GEO), lng ∈ [−180, 180], speed 0–150 km/h. Out-of-range pings are 400, not stored.
 - Pings are idempotent overwrites, so dropped or duplicate pings are harmless.
 
 **How location writes scale (walkthrough question):**
@@ -798,3 +802,6 @@ flowchart LR
 | 19 | AI grounding by keyword matching would reject "will be delivered soon" for a PICKED_UP order | Structured final JSON + status/ETA check (§10) |
 | 20 | Same-state requests (e.g. ACCEPTED twice) were errors, which breaks retries and auto-accept | Same-state = idempotent 200 (§5) |
 | 21 | No reject endpoint, so a rider saying no still cost 30 s | `POST …/offers/:offerId/reject` (§7) |
+| 22 | The offline sweep compared the DB clock with a time taken from the app clock; a few ms of difference could leave a silent rider `ONLINE` in Postgres forever | Compare with the time of the rider's last ping (§6; found in Phase 3) |
+| 23 | If the `ONLINE` write failed, every later ping looked like "already online", so the rider stayed `OFFLINE` in Postgres | Undo the Redis part, so the next ping retries (§6; found in Phase 3) |
+| 24 | `GEOADD` before `ZADD` let a sweep in between remove the position of a rider who had just pinged | `ZADD` first (§6; found in Phase 3) |
