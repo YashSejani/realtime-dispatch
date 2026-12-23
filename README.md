@@ -2,6 +2,8 @@
 
 Order dispatch and live tracking backend for food delivery, built for the "Tomato Live" problem statement. One Go binary, Postgres as the source of truth, and Redis for rider locations, queues and live events.
 
+[![CI](https://github.com/YashSejani/realtime-dispatch/actions/workflows/ci.yml/badge.svg)](https://github.com/YashSejani/realtime-dispatch/actions/workflows/ci.yml)
+
 - **Live:** https://realtime-dispatch.onrender.com
 - **API docs:** https://realtime-dispatch.onrender.com/docs
 - **Design, data model and trade-offs:** [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -19,8 +21,8 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 | M5 | Live tracking and ETA | ⏳ |
 | M6 | Payment webhook | ✅ |
 | M7 | AI support, delay reasons | ⏳ |
-| G1 | Dispatch race tests | ⏳ |
-| G2 | Simulator | ⏳ |
+| G1 | Dispatch race tests | ✅ |
+| G2 | Simulator | ✅ |
 | Bonus | Rate limiting, batching, surge | ⏳ |
 
 ## Run it locally
@@ -55,6 +57,33 @@ curl -X POST https://realtime-dispatch.onrender.com/api/eval/actors \
 
 Then send a token as `Authorization: Bearer <token>`. You can also create your own customer account with `POST /api/auth/register`.
 
+## Simulator
+
+A busy evening through the public API: customers order and pay, restaurants cook, and riders drive around, answer offers and deliver. About 10% of the riders' answers come too late and 5% are a no. Some orders and webhooks are sent twice on purpose.
+
+```bash
+go run ./cmd/simulator -base https://realtime-dispatch.onrender.com
+```
+
+It takes the admin login from `ADMIN_EMAIL` and `ADMIN_PASSWORD` to also read the server's own safety report (`GET /api/admin/invariants`) every 10 seconds. It exits with 1 if any promise was broken or an order wasn't delivered. Riders drive about 10 times faster than in real life, so a run takes minutes and not an evening.
+
+Last run against the live link, on 23 Dec 2026, with 300 orders over 2 minutes and 100 riders:
+
+```
+--- Report (4m27s) ---
+Orders: 300 created, 300 assigned, 300 delivered
+Time from READY to a rider accepting: p50 4.1s, p95 35.2s, slowest 102.6s
+Requests: 17313 (65 per second), p50 99 ms, p95 126 ms
+     42  late accepts refused with 410
+     18  offers rejected
+     28  orders sent twice
+     27  safety reports from the server
+     32  webhooks sent twice
+Broken promises: 0 (no order with two riders, no rider over capacity, no late accept)
+```
+
+The longest waits come from riders who ignore an offer on purpose: each one costs the order 30 seconds, and the slowest order was ignored three times.
+
 ## AI usage log
 
 | Phase | What AI did | What I decided or changed |
@@ -64,3 +93,4 @@ Then send a token as `Authorization: Bearer <token>`. You can also create your o
 | 2 | Claude Code wrote orders, the state machine, idempotency, the payment webhook and race tests | _to be filled in after my review_ |
 | 3 | Claude Code wrote rider locations, offline detection and the Redis rebuild on boot, and corrected three gaps in the design (ARCHITECTURE.md §16, 22–24) | _to be filled in after my review_ |
 | 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | _to be filled in after my review_ |
+| 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | _to be filled in after my review_ |
