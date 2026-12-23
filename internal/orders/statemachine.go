@@ -127,7 +127,12 @@ func recordEvent(ctx context.Context, q *db.Queries, id uuid.UUID, kind string, 
 	})
 }
 
+// RecordEvent adds something other than a status change to the order's history.
+func RecordEvent(ctx context.Context, q *db.Queries, id uuid.UUID, kind string, by Actor, meta map[string]any) error {
+	return recordEvent(ctx, q, id, kind, nil, nil, by, meta)
+}
+
 // RecordPayment adds a PAYMENT event to the order's history.
 func RecordPayment(ctx context.Context, q *db.Queries, id uuid.UUID, meta map[string]any) error {
-	return recordEvent(ctx, q, id, "PAYMENT", nil, nil, System, meta)
+	return RecordEvent(ctx, q, id, "PAYMENT", System, meta)
 }

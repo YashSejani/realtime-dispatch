@@ -12,6 +12,7 @@ import (
 
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
 	"github.com/YashSejani/realtime-dispatch/internal/config"
+	"github.com/YashSejani/realtime-dispatch/internal/dispatch"
 	"github.com/YashSejani/realtime-dispatch/internal/eval"
 	"github.com/YashSejani/realtime-dispatch/internal/events"
 	"github.com/YashSejani/realtime-dispatch/internal/orders"
@@ -38,6 +39,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		st.Pool.Close()
 		return nil, nil, errors.New("REDIS_URL is not a valid Redis URL")
 	}
+	redisOpts.PoolSize = 20 // the free Redis allows 50 connections, and a deploy runs two servers
 	rdb := redis.NewClient(redisOpts)
 	loopCtx, stopLoops := context.WithCancel(ctx)
 	var loops sync.WaitGroup
@@ -49,26 +51,29 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 	}
 
 	tokens := auth.NewTokens(cfg.JWTSecret)
+	publisher := events.NewPublisher(rdb)
 	riderSvc := riders.NewService(st, rdb)
+	queue := dispatch.NewQueue(rdb)
+	dispatchSvc := dispatch.NewService(st, rdb, queue, riderSvc, publisher, cfg.DispatchWorkers)
 	authSvc, err := auth.NewService(st, tokens)
 	if err == nil {
 		err = prepare(bootCtx, cfg, st, rdb, authSvc)
 	}
 	if err == nil {
-		err = riderSvc.Rebuild(bootCtx)
+		err = dispatchSvc.Rebuild(bootCtx)
 	}
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 
-	publisher := events.NewPublisher(rdb)
 	deps := Deps{
 		Tokens:      tokens,
 		Auth:        authSvc,
-		Orders:      orders.NewService(st, publisher),
+		Orders:      orders.NewService(st, publisher, riderSvc, queue),
 		Restaurants: restaurants.NewHandler(st),
 		Riders:      riderSvc,
+		Dispatch:    dispatchSvc,
 		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
 		Checks: map[string]func(context.Context) error{
 			"postgres": st.Pool.Ping,
@@ -79,6 +84,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		deps.Eval = eval.NewHandler(st, tokens, riderSvc)
 	}
 	loops.Go(func() { riderSvc.Run(loopCtx) })
+	loops.Go(func() { dispatchSvc.Run(loopCtx) })
 	return NewRouter(deps), cleanup, nil
 }
 

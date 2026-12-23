@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Order dispatch and live tracking backend.
 
@@ -275,6 +275,75 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+  /api/riders/{id}/offers:
+    get:
+      tags: [Riders]
+      summary: Offers the rider can accept now
+      description: |
+        When an order becomes `READY`, the nearest free rider gets an offer. It's open for
+        30 seconds; then the next rider is asked. Only open offers are listed. An open
+        offer takes one of the rider's slots, so a rider never gets more than they can carry.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/RiderID"}]
+      responses:
+        "200":
+          description: Oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offers]
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      required: [offer_id, order_id]
+                      properties:
+                        offer_id: {type: string, format: uuid}
+                        order_id: {type: string, format: uuid}
+                        expires_at: {type: string, format: date-time}
+                        pickup: {type: object, properties: {lat: {type: number}, lng: {type: number}}}
+                        drop: {type: object, properties: {lat: {type: number}, lng: {type: number}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      tags: [Riders]
+      summary: Take the order
+      description: However many accepts arrive at once, only one succeeds.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/RiderID"}, {$ref: "#/components/parameters/OfferID"}]
+      responses:
+        "200":
+          description: The order, now with `rider_id`
+          content: {application/json: {schema: {$ref: "#/components/schemas/Order"}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "410": {$ref: "#/components/responses/Gone"}
+  /api/riders/{id}/offers/{offerId}/reject:
+    post:
+      tags: [Riders]
+      summary: Say no, so the next rider is asked right away
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/RiderID"}, {$ref: "#/components/parameters/OfferID"}]
+      responses:
+        "200":
+          description: Rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offer_id: {type: string, format: uuid}
+                  status: {type: string, example: REJECTED}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "410": {$ref: "#/components/responses/Gone"}
   /api/payments/webhook:
     post:
       tags: [Payments]
@@ -397,6 +466,7 @@ components:
   parameters:
     OrderID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
     RiderID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    OfferID: {name: offerId, in: path, required: true, schema: {type: string, format: uuid}}
     Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
   schemas:
     OrderStatus: {type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]}
@@ -474,5 +544,8 @@ components:
       description: "`NOT_FOUND`"
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`EMAIL_TAKEN`, `INVALID_TRANSITION` or `PAYMENT_PENDING`"
+      description: "`EMAIL_TAKEN`, `INVALID_TRANSITION`, `PAYMENT_PENDING`, `OFFER_NOT_PENDING` or `ALREADY_ASSIGNED`"
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Gone:
+      description: "`OFFER_EXPIRED`: the 30 seconds are over"
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}

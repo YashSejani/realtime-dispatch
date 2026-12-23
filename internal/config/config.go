@@ -19,6 +19,8 @@ type Config struct {
 	AdminEmail    string
 	AdminPassword string
 	EvalEnabled   bool
+	// DispatchWorkers is how many orders are matched with riders at the same time.
+	DispatchWorkers int
 }
 
 func Load() (Config, error) {
@@ -59,6 +61,14 @@ func Load() (Config, error) {
 			errs = append(errs, fmt.Errorf("EVAL_ENABLED must be true or false, got %q", v))
 		}
 		c.EvalEnabled = b
+	}
+	c.DispatchWorkers = 8
+	if v := os.Getenv("DISPATCH_WORKERS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 32 {
+			errs = append(errs, fmt.Errorf("DISPATCH_WORKERS must be a number from 1 to 32, got %q", v))
+		}
+		c.DispatchWorkers = n
 	}
 	return c, errors.Join(errs...)
 }

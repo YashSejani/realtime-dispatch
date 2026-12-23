@@ -10,16 +10,26 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
 	"github.com/YashSejani/realtime-dispatch/internal/events"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx/apierr"
+	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
 	"github.com/YashSejani/realtime-dispatch/internal/store/db"
 )
 
-type Service struct {
-	store  *store.Store
-	events *events.Publisher
+// Dispatcher finds a rider for a READY order, in the background.
+type Dispatcher interface {
+	Enqueue(ctx context.Context, orderID uuid.UUID)
 }
 
-func NewService(s *store.Store, e *events.Publisher) *Service { return &Service{store: s, events: e} }
+type Service struct {
+	store      *store.Store
+	events     *events.Publisher
+	riders     *riders.Service
+	dispatcher Dispatcher
+}
+
+func NewService(s *store.Store, e *events.Publisher, rs *riders.Service, d Dispatcher) *Service {
+	return &Service{store: s, events: e, riders: rs, dispatcher: d}
+}
 
 // canSee: the customer who ordered, the restaurant cooking it, the rider carrying
 // it, and admins.
@@ -74,7 +84,13 @@ func (s *Service) changeStatus(ctx context.Context, id uuid.UUID, to Status, p a
 		err = s.store.WithTx(ctx, func(q *db.Queries) error {
 			var err error
 			order, err = Transition(ctx, q, id, from, to, Actor{Role: p.Role, ID: &p.ID}, meta)
-			return err
+			if err != nil {
+				return err
+			}
+			if !canSee(order, p) {
+				return errStale // the order was taken from this rider since we read it
+			}
+			return freeRider(ctx, q, order)
 		})
 		if errors.Is(err, errStale) {
 			continue
@@ -82,8 +98,43 @@ func (s *Service) changeStatus(ctx context.Context, id uuid.UUID, to Status, p a
 		if err != nil {
 			return order, err
 		}
-		s.events.Status(ctx, order.ID, order.Status, order.UpdatedAt)
+		s.announce(ctx, order)
 		return order, nil
 	}
 	return db.Order{}, apierr.ErrInvalidTransition
+}
+
+// freeRider gives the rider's slot back when an order ends. It's part of the same
+// transaction: a crash can't leave a rider with a slot that is used by nothing.
+func freeRider(ctx context.Context, q *db.Queries, order db.Order) error {
+	if s := Status(order.Status); s != Delivered && s != Cancelled {
+		return nil
+	}
+	if order.RiderID != nil {
+		return q.ReleaseSlot(ctx, *order.RiderID)
+	}
+	// Cancelled while a rider was being asked: withdraw the offer.
+	riderID, err := q.CancelPendingOffer(ctx, order.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return q.ReleaseSlot(ctx, riderID)
+}
+
+// announce tells the rest of the system about a committed change.
+func (s *Service) announce(ctx context.Context, order db.Order) {
+	s.events.Status(ctx, order.ID, order.Status, order.UpdatedAt)
+	switch Status(order.Status) {
+	case Ready:
+		s.dispatcher.Enqueue(ctx, order.ID)
+	case PickedUp:
+		s.riders.PickedUp(ctx, order.ID)
+	case Delivered, Cancelled:
+		if order.RiderID != nil {
+			s.riders.EndDelivery(ctx, *order.RiderID, order.ID)
+		}
+	}
 }

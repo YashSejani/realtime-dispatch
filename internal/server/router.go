@@ -11,6 +11,7 @@ import (
 
 	"github.com/YashSejani/realtime-dispatch/api"
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
+	"github.com/YashSejani/realtime-dispatch/internal/dispatch"
 	"github.com/YashSejani/realtime-dispatch/internal/eval"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx/apierr"
@@ -30,6 +31,7 @@ type Deps struct {
 	Orders      *orders.Service
 	Restaurants *restaurants.Handler
 	Riders      *riders.Service
+	Dispatch    *dispatch.Service
 	Webhook     *payments.Webhook
 	Eval        *eval.Handler // nil when EVAL_ENABLED is off
 	// Checks are run by /readyz: name → ping.
@@ -62,6 +64,9 @@ func NewRouter(d Deps) *chi.Mux {
 		r.With(auth.RequireRole()).Get("/restaurants", httpx.Handle(d.Restaurants.List))
 
 		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/location", httpx.Handle(d.Riders.UpdateLocation))
+		r.With(auth.RequireRole(auth.Rider, auth.Admin)).Get("/riders/{id}/offers", httpx.Handle(d.Dispatch.ListOffers))
+		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/offers/{offerId}/accept", httpx.Handle(d.Dispatch.Accept))
+		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/offers/{offerId}/reject", httpx.Handle(d.Dispatch.Reject))
 
 		// No token: the signature proves who is calling.
 		r.Post("/payments/webhook", httpx.Handle(d.Webhook.Handle))

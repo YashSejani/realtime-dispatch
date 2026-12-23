@@ -4,12 +4,12 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
-// Rebuild makes Redis and Postgres agree again. It runs once on boot, because the
-// free Redis keeps nothing across restarts and a crash can leave one side behind.
+// Rebuild makes Redis and Postgres agree again. It runs on boot and whenever Redis
+// was wiped: the free Redis keeps nothing across restarts, and a crash can leave one
+// side behind.
 func (s *Service) Rebuild(ctx context.Context) error {
 	if err := s.reconcilePresence(ctx); err != nil {
 		return err
@@ -69,31 +69,10 @@ func (s *Service) rebuildDeliveries(ctx context.Context) error {
 	}
 	_, err = s.rdb.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for _, o := range active {
-			d := Delivery{OrderID: o.ID, RiderID: *o.RiderID, Status: o.Status, ReadyAt: o.ReadyAt,
-				PickupLat: o.PickupLat, PickupLng: o.PickupLng, DropLat: o.DropLat, DropLng: o.DropLng}
-			d.save(ctx, pipe)
+			Delivery{OrderID: o.ID, RiderID: *o.RiderID, Status: o.Status, ReadyAt: o.ReadyAt,
+				PickupLat: o.PickupLat, PickupLng: o.PickupLng, DropLat: o.DropLat, DropLng: o.DropLng}.save(ctx, pipe)
 		}
 		return nil
 	})
 	return err
-}
-
-// Delivery is what a ping needs to know about an order, kept in Redis so that
-// pings never have to read Postgres.
-type Delivery struct {
-	OrderID, RiderID     uuid.UUID
-	Status               string
-	ReadyAt              *time.Time
-	PickupLat, PickupLng float64
-	DropLat, DropLng     float64
-}
-
-func (d Delivery) save(ctx context.Context, pipe redis.Pipeliner) {
-	pipe.SAdd(ctx, ordersKey(d.RiderID), d.OrderID.String())
-	route := []any{"pickup_lat", d.PickupLat, "pickup_lng", d.PickupLng,
-		"drop_lat", d.DropLat, "drop_lng", d.DropLng, "status", d.Status}
-	if d.ReadyAt != nil {
-		route = append(route, "ready_at", d.ReadyAt.UnixMilli())
-	}
-	pipe.HSet(ctx, routeKey(d.OrderID), route...)
 }
