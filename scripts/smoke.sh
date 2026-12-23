@@ -31,6 +31,8 @@ check() {
 ERR='.error | has("code") and has("message") and has("details") and (.request_id | length > 0)'
 
 echo "== $BASE"
+# A random town, so riders from other test runs can't be offered these orders.
+NEAR=$(printf '{"lat":%d.%02d,"lng":%d.%02d}' $((15 + RANDOM % 10)) $((RANDOM % 100)) $((75 + RANDOM % 10)) $((RANDOM % 100)))
 call GET /healthz;      check "healthz" 200 '.status == "ok"'
 call GET /readyz;       check "readyz: postgres and redis" 200 '.checks == {"postgres":"ok","redis":"ok"}'
 call GET /docs;         check "docs page" 200
@@ -38,14 +40,14 @@ call GET /openapi.yaml; check "openapi document" 200
 call GET /api/nope;     check "unknown path uses the error format" 404 "$ERR"
 
 echo "== eval actors"
-call POST /api/eval/actors '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":12.9716,"lng":77.5946},"rider_capacity":2}'
+call POST /api/eval/actors "{\"riders\":2,\"restaurants\":1,\"customers\":1,\"near\":$NEAR,\"rider_capacity\":2}"
 check "exact response shape" 201 '
   (keys == ["customers","restaurants","riders"])
   and (.riders | length == 2 and all(keys == ["capacity","id","token"] and .capacity == 2))
   and (.restaurants | length == 1 and all(keys == ["id","token"]))
   and (.customers | length == 1 and all(keys == ["id","token"]))'
 RIDER=$(jq -r '.riders[0].token // empty' <<<"$BODY"); RIDER_ID=$(jq -r '.riders[0].id // empty' <<<"$BODY")
-RIDER2_ID=$(jq -r '.riders[1].id // empty' <<<"$BODY")
+RIDER2=$(jq -r '.riders[1].token // empty' <<<"$BODY"); RIDER2_ID=$(jq -r '.riders[1].id // empty' <<<"$BODY")
 KITCHEN=$(jq -r '.restaurants[0].token // empty' <<<"$BODY"); KITCHEN_ID=$(jq -r '.restaurants[0].id // empty' <<<"$BODY")
 CUSTOMER=$(jq -r '.customers[0].token // empty' <<<"$BODY")
 call GET /api/me "" "$RIDER"; check "rider token works" 200 ".role == \"rider\" and .id == \"$RIDER_ID\""
@@ -111,10 +113,48 @@ call POST "/api/orders/$ORDER/status" '{"status":"READY"}' "$KITCHEN"; check "re
 call GET "/api/orders?status=READY" "" "$CUSTOMER"; check "list my orders" 200 ".orders | map(.id) == [\"$ORDER\"]"
 
 echo "== riders"
-HERE='{"lat":12.9716,"lng":77.5946}'
-call POST "/api/riders/$RIDER_ID/location" "$HERE" "$RIDER"; check "rider sends location" 204
-call POST "/api/riders/$RIDER2_ID/location" "$HERE" "$RIDER"; check "another rider's location" 403 '.error.code == "FORBIDDEN"'
+call POST "/api/riders/$RIDER_ID/location" "$NEAR" "$RIDER"; check "rider sends location" 204
+call POST "/api/riders/$RIDER2_ID/location" "$NEAR" "$RIDER"; check "another rider's location" 403 '.error.code == "FORBIDDEN"'
 call POST "/api/riders/$RIDER_ID/location" '{"lat":91,"lng":77.5}' "$RIDER"; check "impossible latitude" 400 '.error.details | keys == ["lat"]'
+
+echo "== dispatch"
+# find_offer ORDER_ID → who was asked (ASKED_ID, ASKED), the other rider (OTHER_ID, OTHER) and OFFER
+find_offer() {
+  OFFER=""
+  for _ in $(seq 40); do
+    call GET "/api/riders/$RIDER_ID/offers" "" "$RIDER"; OFFER=$(jq -r --arg o "$1" '.offers[]? | select(.order_id == $o) | .offer_id' <<<"$BODY")
+    ASKED_ID=$RIDER_ID; ASKED=$RIDER; OTHER_ID=$RIDER2_ID; OTHER=$RIDER2
+    [ -n "$OFFER" ] && return
+    call GET "/api/riders/$RIDER2_ID/offers" "" "$RIDER2"; OFFER=$(jq -r --arg o "$1" '.offers[]? | select(.order_id == $o) | .offer_id' <<<"$BODY")
+    ASKED_ID=$RIDER2_ID; ASKED=$RIDER2; OTHER_ID=$RIDER_ID; OTHER=$RIDER
+    [ -n "$OFFER" ] && return
+    sleep 0.2
+  done
+}
+find_offer "$ORDER"; check "READY order is offered to a rider" 200 '.offers[0] | has("offer_id") and has("order_id")'
+FIRST_ID=$ASKED_ID; FIRST=$ASKED; FIRST_OFFER=$OFFER; SECOND_ID=$OTHER_ID; SECOND=$OTHER
+# A second order, whose offer is ignored until it expires.
+call POST /api/orders "$NEW_ORDER" "$CUSTOMER" "Idempotency-Key: $KEY-2"; ORDER2=$(jq -r '.id // empty' <<<"$BODY")
+pay "evt-$KEY-2" "$ORDER2" 271
+call POST "/api/orders/$ORDER2/status" '{"status":"READY"}' "$KITCHEN"
+find_offer "$ORDER2"; IGNORED_AT=$(date +%s); IGNORED=$OFFER; SLOW_ID=$ASKED_ID; SLOW=$ASKED
+
+call POST "/api/riders/$SECOND_ID/offers/$FIRST_OFFER/accept" "" "$SECOND"; check "another rider's offer" 404 "$ERR"
+call POST "/api/riders/$FIRST_ID/offers/$FIRST_OFFER/accept" "" "$FIRST"; check "rider accepts" 200 ".id == \"$ORDER\" and .rider_id == \"$FIRST_ID\""
+call POST "/api/riders/$FIRST_ID/offers/$FIRST_OFFER/accept" "" "$FIRST"; check "accepting twice" 409 '.error.code == "OFFER_NOT_PENDING"'
+call POST "/api/orders/$ORDER/status" '{"status":"PICKED_UP"}' "$SECOND"; check "only the assigned rider picks up" 404 "$ERR"
+call POST "/api/orders/$ORDER/status" '{"status":"PICKED_UP"}' "$FIRST"; check "picked up" 200 '.status == "PICKED_UP"'
+call POST "/api/orders/$ORDER/status" '{"status":"DELIVERED"}' "$FIRST"; check "delivered" 200 '.status == "DELIVERED"'
+
+echo "      (waiting for an ignored offer to expire)"
+while [ $(($(date +%s) - IGNORED_AT)) -lt 32 ]; do sleep 1; done
+call POST "/api/riders/$SLOW_ID/offers/$IGNORED/accept" "" "$SLOW"; check "accept after 30 seconds" 410 '.error.code == "OFFER_EXPIRED"'
+find_offer "$ORDER2"; [ -n "$OFFER" ] && [ "$ASKED_ID" != "$SLOW_ID" ] && NEXT=true || NEXT=false
+check "the next rider is asked" 200 "$NEXT"
+call POST "/api/riders/$ASKED_ID/offers/$OFFER/accept" "" "$ASKED"; check "and accepts" 200 ".rider_id == \"$ASKED_ID\""
+# Finish it, so nothing is left behind.
+call POST "/api/orders/$ORDER2/status" '{"status":"PICKED_UP"}' "$ASKED"
+call POST "/api/orders/$ORDER2/status" '{"status":"DELIVERED"}' "$ASKED"; check "second order delivered" 200 '.status == "DELIVERED"'
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
