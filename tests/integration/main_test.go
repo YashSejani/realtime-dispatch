@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/modules/redis"
@@ -30,13 +31,19 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/config"
 	"github.com/YashSejani/realtime-dispatch/internal/payments"
 	"github.com/YashSejani/realtime-dispatch/internal/server"
+	"github.com/YashSejani/realtime-dispatch/internal/store"
+	"github.com/YashSejani/realtime-dispatch/internal/store/db"
 )
 
 const webhookSecret = "whsec_integration"
 
+var jwtSecret = strings.Repeat("test", 8)
+
 var (
 	baseURL string
 	pool    *pgxpool.Pool // for checking what was really stored
+	rdb     *goredis.Client
+	st      *store.Store // for running modules directly, with their own clock
 )
 
 func TestMain(m *testing.M) {
@@ -82,7 +89,7 @@ func run(m *testing.M) (int, error) {
 	}
 	handler, cleanup, err := server.Build(ctx, config.Config{
 		DatabaseURL: dbURL, RedisURL: redisURL, WebhookSecret: webhookSecret, EvalEnabled: true,
-		JWTSecret:  strings.Repeat("test", 8),
+		JWTSecret:  jwtSecret,
 		AdminEmail: adminEmail, AdminPassword: adminPassword,
 	})
 	if err != nil {
@@ -93,6 +100,13 @@ func run(m *testing.M) (int, error) {
 		return 0, err
 	}
 	defer pool.Close()
+	st = &store.Store{Queries: db.New(pool), Pool: pool}
+	redisOpts, err := goredis.ParseURL(redisURL)
+	if err != nil {
+		return 0, err
+	}
+	rdb = goredis.NewClient(redisOpts)
+	defer rdb.Close()
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 	baseURL = srv.URL
