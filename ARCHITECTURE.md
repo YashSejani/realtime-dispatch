@@ -444,7 +444,7 @@ One reader goroutine (`XREADGROUP BLOCK 2s COUNT 10`) hands jobs to a pool of `D
    ```
    Riders who timed out on this order are skipped for 3 minutes, not forever. (v1 excluded them forever, so with a small rider pool an order could starve once every nearby rider had timed out once.) Also drop riders stale in `lastseen`. The capacity check here is advisory; the reservation re-checks it.
 3. Score = `distance_km − batching_bonus` (bonus, below). Try candidates best-first until a reservation succeeds.
-4. If nobody is available: in Postgres `dispatch_attempts += 1, delay_reason = 'NO_RIDER_AVAILABLE'`; `ZADD dispatch:delayed` with backoff 5 s, 10 s, 20 s, capped at 30 s. The delayed loop moves due jobs back into the stream, but only while at least one rider is online: without riders a retry can't succeed, and it would keep Neon awake for nothing.
+4. If nobody is available: in Postgres `dispatch_attempts += 1, delay_reason = 'NO_RIDER_AVAILABLE'`; `ZADD dispatch:delayed` after 5 s, then every 10 s. The delayed loop moves due jobs back into the stream, but only while at least one rider is online: without riders a retry can't succeed, and it would keep Neon awake for nothing.
 5. After 15 minutes as `READY` we stop looking. The order stays `READY` with `NO_RIDER_AVAILABLE` for ops to handle. Otherwise a forgotten order would take a slot from the next rider who comes online, hours later.
 
 ### Reservation: "never more than capacity"
@@ -813,3 +813,4 @@ flowchart LR
 | 29 | The radius grew only with each attempt, so a rider 4 km away was asked 5 s late; with `COUNT 50`, 50 busy riders nearby could hide a free one | Widen within one job, `COUNT 500` (§7; found in Phase 4) |
 | 30 | The reconciler's idle run every 10 min would keep Neon awake about half the time | Runs only after changes or failures (§13; found in Phase 4) |
 | 31 | The Redis job lock added a failure mode and no safety | Removed; the row lock and the unique index already cover it (§7; found in Phase 4) |
+| 32 | The retry wait grew to 30 s, so orders kept waiting after riders were free again | 5 s, then every 10 s (§7; found by the simulator in Phase 5) |

@@ -80,13 +80,14 @@ func (s *Service) Dispatch(ctx context.Context, orderID uuid.UUID) error {
 	return s.queue.delay(ctx, orderID, backoff(attempts))
 }
 
-// backoff waits 5, 10, 20 and then always 30 seconds.
+// backoff waits 5 seconds after the first try and 10 after every other. Waiting longer
+// would leave orders without a rider although someone has become free. It's cheap
+// enough, because retries only run while riders are online.
 func backoff(attempts int32) time.Duration {
-	const first, longest = 5 * time.Second, 30 * time.Second
-	if attempts > 3 {
-		return longest
+	if attempts <= 1 {
+		return 5 * time.Second
 	}
-	return first << max(0, attempts-1)
+	return 10 * time.Second
 }
 
 // offerToNearest goes through the riders, nearest first, until one has a free slot.
