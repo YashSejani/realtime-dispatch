@@ -18,6 +18,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,7 +90,7 @@ func run(m *testing.M) (int, error) {
 	}
 	handler, cleanup, err := server.Build(ctx, config.Config{
 		DatabaseURL: dbURL, RedisURL: redisURL, WebhookSecret: webhookSecret, EvalEnabled: true,
-		JWTSecret:  jwtSecret,
+		JWTSecret: jwtSecret, DispatchWorkers: 8,
 		AdminEmail: adminEmail, AdminPassword: adminPassword,
 	})
 	if err != nil {
@@ -172,16 +173,29 @@ func (r reply) want(t *testing.T, status int, code string) reply {
 
 type actor struct{ ID, Token string }
 
+type point struct {
+	Lat float64 `json:"lat"`
+	Lng float64 `json:"lng"`
+}
+
 type world struct {
+	At                             point
 	Riders, Restaurants, Customers []actor
 }
 
-func newWorld(t *testing.T) world {
+var worlds atomic.Int64
+
+func newWorld(t *testing.T) world { t.Helper(); return newWorldWith(t, 2, 2) }
+
+// newWorldWith creates a town of its own, over 40 km from the others, so that a
+// test's orders never go to another test's riders.
+func newWorldWith(t *testing.T, riders, capacity int) world {
 	t.Helper()
+	at := point{Lat: -40 + 0.4*float64(worlds.Add(1)), Lng: 77.59}
 	b, _ := json.Marshal(call(t, "POST", "/api/eval/actors", "", map[string]any{
-		"riders": 2, "restaurants": 2, "customers": 2, "near": map[string]float64{"lat": 12.97, "lng": 77.59},
+		"riders": riders, "restaurants": 2, "customers": 2, "near": at, "rider_capacity": capacity,
 	}).want(t, 201, "").body)
-	var w world
+	w := world{At: at}
 	if err := json.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
@@ -233,4 +247,13 @@ func count(t *testing.T, sql string, args ...any) int {
 		t.Fatal(fmt.Errorf("%s: %w", sql, err))
 	}
 	return n
+}
+
+func brokenStore(ctx context.Context) (*store.Store, error) {
+	p, err := pgxpool.New(ctx, pool.Config().ConnString())
+	if err != nil {
+		return nil, err
+	}
+	p.Close()
+	return &store.Store{Queries: db.New(p), Pool: p}, nil
 }

@@ -174,12 +174,10 @@ func TestPostgresFailureIsRetried(t *testing.T) {
 func TestRebuildAfterARestart(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
-	order := w.paidOrder(t)
-	setStatus(t, order, w.Restaurants[0].Token, "READY").want(t, 200, "")
-	lost, ghost := w.Riders[0], w.Riders[1]
-	if _, err := pool.Exec(ctx, "UPDATE orders SET rider_id = $1 WHERE id = $2", ghost.ID, order); err != nil {
-		t.Fatal(err)
-	}
+	order := w.readyOrder(t)
+	ghost, lost, offer := w.waitForOffer(t, order)
+	answerOffer(t, ghost, offer, "accept").want(t, 200, "")
+	rdb.Del(ctx, "rider:"+ghost.ID+":orders", "order:"+order+":route")
 	// Redis lost one rider; Postgres missed the other one coming online.
 	rdb.ZRem(ctx, "riders:lastseen", lost.ID)
 	rdb.ZRem(ctx, "riders:geo", lost.ID)
