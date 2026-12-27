@@ -20,7 +20,7 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 | M4 | Dispatch | ✅ |
 | M5 | Live tracking and ETA | ✅ |
 | M6 | Payment webhook | ✅ |
-| M7 | AI support, delay reasons | ⏳ |
+| M7 | AI support, delay reasons | ✅ |
 | G1 | Dispatch race tests | ✅ |
 | G2 | Simulator | ✅ |
 | Bonus | Rate limiting, batching, surge | ⏳ |
@@ -78,6 +78,17 @@ data: {"order_id":"…","eta_seconds":420,"eta_at":"…","phase":"TO_CUSTOMER"}
 
 In a browser, use `new EventSource(url + "?token=" + token)`, because `EventSource` can't send headers.
 
+## AI support
+
+`POST /api/support/ask` with `{"question": "Why is my order late?"}` answers a customer's question about their order.
+
+- **The AI only gets facts from tools** (`get_order_status`, `get_eta`, `classify_delay` and two more). The server picks the order, so the AI can't look at anyone else's.
+- **Every answer is checked** against those facts before it's sent: status, minutes, riders, refunds. A wrong answer is replaced by a template built from the same facts.
+- **Several models, best first.** If one reaches its limit, is overloaded or is too slow, the next one takes over by itself. Set your own list with `LLM_MODEL=model-a,model-b`.
+- **It works without AI too.** With no key, or with every limit used up, the template answers.
+
+Delay reasons come from fixed rules, not from the AI. Ops see them at `GET /api/admin/delays`.
+
 ## Simulator
 
 A busy evening through the public API: customers order and pay, restaurants cook, and riders drive around, answer offers and deliver. About 10% of the riders' answers come too late and 5% are a no. Some orders and webhooks are sent twice on purpose.
@@ -116,3 +127,4 @@ The longest waits come from riders who ignore an offer on purpose: each one cost
 | 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | _to be filled in after my review_ |
 | 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | _to be filled in after my review_ |
 | 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | _to be filled in after my review_ |
+| 7 | Claude Code wrote the delay rules, the AI support with tools, the answer check and the model chain | Had the idea to queue several models, so the next one takes over when a limit is reached. _Rest to be filled in after my review_ |

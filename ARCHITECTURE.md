@@ -613,7 +613,7 @@ A rider is only assigned once the food is ready, so riding and cooking never ove
 
 ```json
 { "answer": "...", "order_id": "...", "status": "READY", "eta_seconds": 540,
-  "delay_reason": "NO_RIDER_AVAILABLE", "grounded": true, "source": "llm|template",
+  "delay_reason": "NO_RIDER_AVAILABLE", "grounded": true, "source": "llm|template", "model": "gemini-…",
   "tool_calls": [{"name": "get_order_status", "result": {...}}] }
 ```
 
@@ -631,10 +631,12 @@ flowchart LR
 ```
 
 - **Tools** (fixed names): `get_order_status`, `get_order_timeline`, `get_rider_location`, `get_eta`, `classify_delay`.
-- **Provider:** Gemini API free tier through a small `support.LLM` interface (`Chat(ctx, messages, tools) → (text | tool calls)`). The model is set by `LLM_MODEL` (use the strongest model the free tier offers in AI Studio at build time). An Anthropic adapter can be added behind the same interface. Timeout 8 s, at most 4 tool rounds.
+- **Provider:** Gemini API free tier behind a small `support.Model` interface; another provider needs one adapter.
+- **Model chain.** `LLM_MODEL` is a comma-separated list, best first. The free limits are per model (20 requests a day for the stronger ones, 500 for the Lite ones). On a `429` the server reads how long the limit lasts and skips the model until then; on an overload, an error or no reply within 5 s it skips it for 5 minutes. The next model takes over within the same question. At most 4 tool rounds and 15 s in total, then the template answers.
+- **Two kinds of request.** Gemini doesn't allow "must call a tool" and "answer in JSON" together, so the first turn forces tool calls and later turns ask for JSON.
 - **The order id is bound server-side.** Tools take no `order_id` argument; the executor always uses the authorized one, so the model can't read other users' orders.
 - **System prompt:** answer only from tool results; always call `get_order_status` first; if a tool returns nothing, say you don't know; never guess a status or a time.
-- **Structured output + grounding check.** The model must finish with JSON `{answer, status_mentioned, eta_minutes_mentioned}`. The server rejects the answer if `get_order_status` wasn't called, if `status_mentioned` differs from the real status, if the free text contains a different status word, or if the ETA it mentions is more than 2 minutes off. A rejected answer is replaced by a **templated answer** built from the same tool data (`source: "template"`). The template is also used when the LLM is down, slow, rate-limited or not configured, so the endpoint always works on the live link.
+- **Structured output + grounding check.** The model must finish with JSON `{answer, status_mentioned, eta_minutes_mentioned}`. The server rejects the answer if `get_order_status` wasn't called; if `status_mentioned` differs from the real status; if the text claims another status ("has been delivered"), a rider who doesn't exist or a refund nobody promised; or if it contains any number or time that isn't the ETA (±2 minutes). Answers are in English, because that's what the check can read. A rejected answer is replaced by a **templated answer** built from the same tool data (`source: "template"`). The template is also used when the LLM is down, slow, rate-limited or not configured, so the endpoint always works on the live link.
 
 **Delay classifier** is deterministic, so ops can trust it; the LLM only explains the result:
 
@@ -642,13 +644,13 @@ flowchart LR
 |---|---|
 | `PAYMENT_PENDING` | PLACED and unpaid for more than 2 min |
 | `KITCHEN_DELAY` | ACCEPTED for longer than `avg_prep_secs × 1.3` |
-| `NO_RIDER_AVAILABLE` | READY and unassigned for more than 60 s, or `dispatch_attempts ≥ 3` |
-| `RIDER_OFFLINE` | assigned rider missing from `riders:lastseen` |
-| `RIDER_DELAYED_TO_PICKUP` | assigned, rider's ETA to the restaurant more than 10 min, or rider hasn't moved 50 m in 2 min |
-| `SLOW_ROUTE` | PICKED_UP and observed speed under 8 km/h for 2 min |
+| `NO_RIDER_AVAILABLE` | READY and unassigned for more than 60 s, or a search already found nobody |
+| `RIDER_OFFLINE` | no ping from the assigned rider for 60 s |
+| `RIDER_DELAYED_TO_PICKUP` | assigned, rider's ETA to the restaurant more than 10 min, or assigned for 2 min, not yet at the restaurant, and smoothed speed under 8 km/h |
+| `SLOW_ROUTE` | PICKED_UP for 2 min, not yet at the door, and smoothed speed under 8 km/h |
 | `ON_TIME` | none of the above |
 
-A loop classifies active orders every 30 s and stores the result in `orders.delay_reason`. Ops sees counts and the affected orders at `GET /api/admin/delays` (admin).
+A single order and the ops page are classified when someone asks. For lists, a loop classifies active orders every 30 s, while there is recent activity, and stores the result in `orders.delay_reason`. Ops sees counts and the affected orders at `GET /api/admin/delays` (admin).
 
 ---
 
@@ -705,7 +707,8 @@ realtime-dispatch/
 │   ├── events/                 # publish order changes to Redis Pub/Sub
 │   ├── geo/                    # distance maths
 │   ├── payments/               # signature.go, webhook.go
-│   ├── support/                # llm.go, gemini.go, tools.go, classifier.go, grounding.go, template.go
+│   ├── delay/                  # why an order is late: fixed rules, no I/O
+│   ├── support/                # support.go, llm.go (model chain), gemini.go, facts.go (tools), grounding.go, template.go
 │   ├── admin/                  # onboarding, delays, reassign
 │   ├── eval/                   # actors hook
 │   └── store/                  # sqlc-generated code + WithTx (retry on 40P01/40001)
@@ -821,3 +824,5 @@ flowchart LR
 | 34 | A browser reconnects forever to the stream of a finished order | `204` on reconnect (§8; found in Phase 6) |
 | 35 | ETA took `max(travel, prep)`, but a rider is only assigned once the food is ready | Dropped from the formula (§8) |
 | 36 | `/` redirected to `/docs`; the uptime monitor counted that as a failure and the app fell asleep | `/` serves the docs directly |
+| 37 | One fixed AI model would stop answering once its free limit is used up (20 to 500 requests a day) | A chain of models with automatic switching (§10; my idea in Phase 7) |
+| 38 | Comparing only the status left room for invented minutes, riders and refunds | The check covers every number, rider and refund claim (§10; found in Phase 7) |
