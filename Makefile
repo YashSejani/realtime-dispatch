@@ -1,4 +1,4 @@
-.PHONY: up down run test integration generate smoke simulate
+.PHONY: up down run test integration generate smoke simulate seed
 BASE ?= http://localhost:8080
 
 up:        ## start Postgres and Redis
@@ -14,6 +14,8 @@ integration: ## race tests; starts its own Postgres and Redis in Docker
 	go test -race -tags=integration ./tests/integration/...
 generate:  ## regenerate Go code from db/queries
 	sqlc generate
+seed:      ## demo logins from the README; make seed BASE=...
+	go run ./cmd/seed -base $(BASE)
 simulate:  ## 300 orders and 100 riders; make simulate BASE=...
 	go run ./cmd/simulator -base $(BASE)
 smoke:     ## make smoke BASE=https://realtime-dispatch.onrender.com

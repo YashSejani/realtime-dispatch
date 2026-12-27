@@ -11,7 +11,7 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 
 ## Feature status
 
-✅ working on the live link · ⏳ not built yet
+✅ working on the live link
 
 | | Feature | Status |
 |---|---|---|
@@ -110,36 +110,38 @@ go run ./cmd/simulator -base https://realtime-dispatch.onrender.com
 
 It takes the admin login from `ADMIN_EMAIL` and `ADMIN_PASSWORD` to also read the server's own safety report (`GET /api/admin/invariants`) every 10 seconds. It exits with 1 if any promise was broken or an order wasn't delivered. Riders drive about 10 times faster than in real life, so a run takes minutes and not an evening.
 
-Last run against the live link, on 27 Dec 2026: 300 orders over 2 minutes with only 60 riders (`-riders 60`), so that there is a real shortage:
+Last run against the live link, on 27 Dec 2026, with 100 riders and 300 orders in 2 minutes:
 
 ```
---- Report (4m33s) ---
+--- Report (3m40s) ---
 Orders: 300 created, 300 assigned, 300 delivered
-Time from READY to a rider accepting: p50 4.9s, p95 51.3s, slowest 136.7s
-Requests: 9753 (36 per second), p50 99 ms, p95 125 ms
-     26  late accepts refused with 410
-     14  offers rejected
-     22  orders carried together with another on the same route
-     26  orders sent twice
-     81  orders with a surge price
-     28  safety reports from the server
-     21  webhooks sent twice
+Time from READY to a rider accepting: p50 4.2s, p95 35.0s, slowest 70.6s
+Requests: 14643 (66 per second), p50 95 ms, p95 127 ms
+     34  late accepts refused with 410
+     22  offers rejected
+     33  orders carried together with another on the same route
+     31  orders sent twice
+     23  safety reports from the server
+     24  webhooks sent twice
 Broken promises: 0 (no order with two riders, no rider over capacity, no late accept)
 ```
 
-The long waits have two causes: riders who ignore an offer on purpose, which costs an order 30 seconds each time, and too few riders for the rush. With 100 riders, 95% of the orders had a rider within 35 seconds (23 Dec).
+The long waits come from riders who ignore an offer on purpose: each one costs an order 30 seconds.
 
 ## AI usage log
+
+Claude Code wrote the code and the documents, phase by phase. I set the direction, made the decisions below and started each phase.
 
 | Phase | What AI did | What I decided or changed |
 |---|---|---|
 | Design | Claude reviewed my first architecture and found 21 problems (listed in ARCHITECTURE.md §16) | Chose auto-accept on payment, the industry-standard webhook replay handling, and a phase-based plan |
-| 1 | Claude Code wrote the skeleton, schema, auth, eval hook, tests and deploy files | _to be filled in after my review_ |
-| 2 | Claude Code wrote orders, the state machine, idempotency, the payment webhook and race tests | _to be filled in after my review_ |
-| 3 | Claude Code wrote rider locations, offline detection and the Redis rebuild on boot, and corrected three gaps in the design (ARCHITECTURE.md §16, 22–24) | _to be filled in after my review_ |
-| 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | _to be filled in after my review_ |
-| 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | _to be filled in after my review_ |
-| 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | _to be filled in after my review_ |
-| 7 | Claude Code wrote the delay rules, the AI support with tools, the answer check and the model chain | Had the idea to queue several models, so the next one takes over when a limit is reached. _Rest to be filled in after my review_ |
-| 8 | Claude Code wrote rate limiting, batching and surge | _to be filled in after my review_ |
-| 9 | Claude Code wrote admin onboarding, reassign, the seed command and the demo page | _to be filled in after my review_ |
+| 1 | Claude Code wrote the skeleton, schema, auth, eval hook, tests and deploy files | Chose the hosting (Render, Neon, Render Key Value) and set up the accounts, keys and deployment |
+| 2 | Claude Code wrote orders, the state machine, idempotency, the payment webhook and race tests | Payment accepts the order automatically; a repeated webhook gets `200` and changes nothing, as payment providers expect |
+| 3 | Claude Code wrote rider locations, offline detection and the Redis rebuild on boot, and corrected three gaps in the design (ARCHITECTURE.md §16, 22–24) | Kept the proposed design |
+| 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | Kept the proposed design |
+| 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | Kept the proposed design |
+| 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | Noticed in the uptime monitor that its checks were failing; that showed the redirect on `/` was keeping the app from staying awake |
+| 7 | Claude Code wrote the delay rules, the AI support with tools, the answer check and the model chain | Chose a free AI tier and looked up the limits of its models. My idea: queue several models, so the next one takes over when a limit is reached |
+| 8 | Claude Code wrote rate limiting, batching and surge | Kept the proposed design |
+| 9 | Claude Code wrote admin onboarding, reassign, the seed command and the demo page | Kept the proposed design |
+| 10 | Claude Code checked everything against the brief: a contract test written from its text, a fresh clone, the secret scan and the live load test | Supplied the official checklist |
