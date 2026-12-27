@@ -96,8 +96,10 @@ FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.rider_id = ANY(@rider_ids::uuid[]) AND o.status = 'READY';
 
 -- name: ListWaitingOrderPlaces :many
+-- An order that is being offered already holds a rider's slot, so it isn't short of one.
 SELECT r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
-WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes';
+WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes'
+  AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING');
 
 -- name: ListFreeRiders :many
 SELECT id FROM riders WHERE status = 'ONLINE' AND load < capacity;

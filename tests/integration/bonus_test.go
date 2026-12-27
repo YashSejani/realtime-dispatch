@@ -127,6 +127,22 @@ func TestSurgeRaisesTheFeeWhereRidersAreMissing(t *testing.T) {
 	pay(t, uuid.NewString(), o.str("id"), 295).want(t, 200, "")
 }
 
+func TestNoSurgeWhileEveryOrderHasAnOffer(t *testing.T) {
+	w := newWorldWith(t, 1, 5)
+	shop := w.restaurant(t)
+	ping(t, w.Riders[0], shop).want(t, 204, "")
+	for range 5 {
+		w.orderTo(t, shop)
+	}
+	eventually(t, "all orders are offered", func() bool { return len(offersOf(t, w.Riders[0])) == 5 })
+	if _, err := surger().Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m := surger().At(context.Background(), shop.Lat, shop.Lng); m != 1 {
+		t.Errorf("multiplier %v although every order has a rider's slot", m)
+	}
+}
+
 func TestOldestOrdersAreServedFirst(t *testing.T) {
 	w := newWorldWith(t, 0, 1)
 	shop, position := w.restaurant(t), map[string]int{}

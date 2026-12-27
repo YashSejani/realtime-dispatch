@@ -401,6 +401,7 @@ func (q *Queries) ListUpcomingPickups(ctx context.Context, riderIds []uuid.UUID)
 const listWaitingOrderPlaces = `-- name: ListWaitingOrderPlaces :many
 SELECT r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes'
+  AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
 `
 
 type ListWaitingOrderPlacesRow struct {
@@ -408,6 +409,7 @@ type ListWaitingOrderPlacesRow struct {
 	Lng float64
 }
 
+// An order that is being offered already holds a rider's slot, so it isn't short of one.
 func (q *Queries) ListWaitingOrderPlaces(ctx context.Context) ([]ListWaitingOrderPlacesRow, error) {
 	rows, err := q.db.Query(ctx, listWaitingOrderPlaces)
 	if err != nil {
