@@ -23,7 +23,9 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 | M7 | AI support, delay reasons | ✅ |
 | G1 | Dispatch race tests | ✅ |
 | G2 | Simulator | ✅ |
-| Bonus | Rate limiting, batching, surge | ⏳ |
+| Bonus | Rate limiting per user and address, `429` with `Retry-After` | ✅ |
+| Bonus | Batching: one rider for orders on the same route | ✅ |
+| Bonus | Surge: higher fee and wider search where riders are missing | ✅ |
 
 ## Run it locally
 
@@ -128,3 +130,4 @@ The longest waits come from riders who ignore an offer on purpose: each one cost
 | 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | _to be filled in after my review_ |
 | 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | _to be filled in after my review_ |
 | 7 | Claude Code wrote the delay rules, the AI support with tools, the answer check and the model chain | Had the idea to queue several models, so the next one takes over when a limit is reached. _Rest to be filled in after my review_ |
+| 8 | Claude Code wrote rate limiting, batching and surge | _to be filled in after my review_ |

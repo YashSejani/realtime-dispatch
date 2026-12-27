@@ -248,7 +248,9 @@ Every transaction that touches more than one of these tables locks rows in the s
 | `order:{id}` | Pub/Sub channel | tracking events | n/a |
 | `bg:alive` | STRING | set once Redis was filled from Postgres; if it's missing, Redis was wiped and is rebuilt | n/a |
 | `bg:dirty` | STRING | "something changed" flag that wakes the Postgres-reading loops (§13) | n/a |
-| `rl:{scope}:{sub}` | token bucket | rate limit (bonus) | n/a |
+| `dispatch:ready` | ZSET (score = ready ms) | lets waiting orders be retried oldest first | with `dispatch:delayed` |
+| `surge:cells` | HASH cell → JSON, 60 s | surge multipliers | every 10 s |
+| `rl:{kind}:{sub or address}` | HASH tokens, at | rate limit | n/a |
 
 Redis can be wiped without losing correctness: every Redis structure can be rebuilt from Postgres or from the next pings. This is why the free Render Key Value instance (no persistence) is acceptable.
 
@@ -527,9 +529,9 @@ If an assigned rider disappears before pickup, an admin can `POST /api/admin/ord
 - **Stream size:** `XADD … MAXLEN ~ 10000` and `XACK` + `XDEL` keep the free Redis instance's memory flat.
 
 ### Bonus: batching, surge, rate limiting
-- **Batching:** when scoring, give a bonus (1.5 km) to a rider who already holds an active order from a pickup within 500 m and whose drop bearing is within 45° of the new order's drop, only while `load < capacity`. The rider then carries 2 orders on one route.
-- **Surge:** per geohash-5 cell, demand = READY unassigned orders, supply = online riders with free capacity (from the GEO set and a cached load map). When demand/supply > 1.5: the first radius starts at 5 km, the oldest orders are dispatched first, and new orders in that cell get `surge_multiplier` 1.25–1.5 on the delivery fee. The multiplier is stored on the order, so the total never changes after creation.
-- **Rate limiting:** a Redis token bucket per JWT `sub` (or per IP when anonymous), returning `429 RATE_LIMITED` with `Retry-After`. Limits are generous so the graders' load test is never throttled: pings 2/s burst 10, other writes 30/s burst 100, reads 60/s burst 200, login 10/min per IP. The webhook and the eval hook are not rate-limited. `RATE_LIMIT_ENABLED` can switch it off.
+- **Batching:** a free rider who is about to collect an order (accepted, not picked up yet) counts as 1.5 km closer if the new order's pickup is within 500 m and its drop lies in the same direction (within 45°). So one rider carries both on one route, as long as `load < capacity`. Each batched offer adds a `BATCH_OFFERED` event to the order.
+- **Surge:** every 10 s, while there is activity, waiting orders and free riders are counted per geohash-5 cell (about 5 × 5 km) and saved in `surge:cells`. With at least 3 waiting orders, a ratio above 1.5 orders per free rider gives a multiplier of 1.25, above 3 gives 1.5. New orders there pay the multiplier on the delivery fee; it's stored on the order, so the total never changes afterwards. Dispatch starts at 5 km instead of 3. Waiting orders are always retried oldest first. Known limit: a rider just across a cell border isn't counted.
+- **Rate limiting:** a token bucket in Redis (Lua, Redis clock) per JWT `sub`, or per address when anonymous, returning `429 RATE_LIMITED` with `Retry-After`. Limits are generous so a load test is never throttled: pings 5/s burst 20, writes 50/s burst 300, reads 100/s burst 500, logins and registrations 30/min per address. The webhook and the eval hook have no limit. If Redis is down, everyone gets through. `RATE_LIMIT_ENABLED` can switch it off. It costs one more Redis round trip per request.
 
 ---
 
