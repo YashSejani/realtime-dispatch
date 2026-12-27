@@ -15,6 +15,7 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/dispatch"
 	"github.com/YashSejani/realtime-dispatch/internal/events"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
+	"github.com/YashSejani/realtime-dispatch/internal/surge"
 )
 
 func (w world) readyOrder(t *testing.T) string {
@@ -76,7 +77,11 @@ func exec(t *testing.T, sql string, args ...any) {
 }
 
 func dispatcher() *dispatch.Service {
-	return dispatch.NewService(st, rdb, dispatch.NewQueue(rdb), riders.NewService(st, rdb), events.NewPublisher(rdb), 1)
+	return dispatch.NewService(st, rdb, dispatch.NewQueue(rdb), riders.NewService(st, rdb), events.NewPublisher(rdb), surger(), 1)
+}
+
+func surger() *surge.Service {
+	return surge.NewService(st, rdb, riders.NewService(st, rdb), events.NewPublisher(rdb))
 }
 
 func load(t *testing.T, r actor) int { return count(t, "SELECT load FROM riders WHERE id = $1", r.ID) }
@@ -427,7 +432,7 @@ func TestIdleSystemAsksPostgresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := dispatch.NewService(broken, rdb, dispatch.NewQueue(rdb), riders.NewService(broken, rdb), events.NewPublisher(rdb), 1)
+	d := dispatch.NewService(broken, rdb, dispatch.NewQueue(rdb), riders.NewService(broken, rdb), events.NewPublisher(rdb), surger(), 1)
 	if err := d.Reconcile(ctx); err != nil {
 		t.Errorf("the idle reconciler used Postgres: %v", err)
 	}

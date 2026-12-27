@@ -177,10 +177,18 @@ check "last status is DELIVERED" 200 "$(grep -A1 '^event: status' "$STREAM" | ta
 rm -f "$STREAM"
 call GET "/api/orders/$ORDER2/track" "" "$RIDER"; check "tracking is for the customer" 403 '.error.code == "FORBIDDEN"'
 
+echo "== rate limit"
+CODES=$(seq 60 | xargs -P 60 -I{} curl -s -o /dev/null -m 30 -D - -X POST -H "Authorization: Bearer $RIDER2" -H 'Content-Type: application/json' -d "$NEAR" "$BASE/api/riders/$RIDER2_ID/location" | tr -d '\r')
+STATUS=200
+check "a flood of pings gets 429" 200 "$(grep -q '^HTTP.* 429' <<<"$CODES" && echo true || echo false)"
+check "with Retry-After" 200 "$(grep -qi '^retry-after: [0-9]' <<<"$CODES" && echo true || echo false)"
+call POST "/api/riders/$RIDER_ID/location" "$NEAR" "$RIDER"; check "other riders are not affected" 204
+
 echo "== safety"
 call GET /api/admin/invariants "" "$CUSTOMER"; check "safety report is for admins" 403 '.error.code == "FORBIDDEN"'
 if [ -n "${ADMIN:-}" ]; then
   call GET /api/admin/delays "" "$ADMIN"; check "delay report for ops" 200 '(.counts | type) == "object" and .last_24h.orders > 0'
+  call GET /api/admin/surge "" "$ADMIN"; check "surge report for ops" 200 '(.cells | type) == "array"'
   call GET /api/admin/invariants "" "$ADMIN"; check "no broken promises in the whole database" 200 '.ok and .checked.orders > 0'
 fi
 
