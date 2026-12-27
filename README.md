@@ -113,16 +113,16 @@ It takes the admin login from `ADMIN_EMAIL` and `ADMIN_PASSWORD` to also read th
 Last run against the live link, on 27 Dec 2026, with 100 riders and 300 orders in 2 minutes:
 
 ```
---- Report (3m40s) ---
+--- Report (4m3s) ---
 Orders: 300 created, 300 assigned, 300 delivered
-Time from READY to a rider accepting: p50 4.2s, p95 35.0s, slowest 70.6s
-Requests: 14643 (66 per second), p50 95 ms, p95 127 ms
-     34  late accepts refused with 410
-     22  offers rejected
-     33  orders carried together with another on the same route
-     31  orders sent twice
-     23  safety reports from the server
-     24  webhooks sent twice
+Time from READY to a rider accepting: p50 4.1s, p95 34.7s, slowest 37.9s
+Requests: 15669 (64 per second), p50 96 ms, p95 129 ms
+     28  late accepts refused with 410
+     13  offers rejected
+     31  orders carried together with another on the same route
+     29  orders sent twice
+     26  repeated webhooks refused with 409
+     25  safety reports from the server
 Broken promises: 0 (no order with two riders, no rider over capacity, no late accept)
 ```
 
