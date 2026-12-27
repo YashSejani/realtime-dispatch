@@ -148,6 +148,12 @@ call POST "/api/orders/$ORDER/status" '{"status":"PICKED_UP"}' "$SECOND"; check 
 call POST "/api/orders/$ORDER/status" '{"status":"PICKED_UP"}' "$FIRST"; check "picked up" 200 '.status == "PICKED_UP"'
 call POST "/api/orders/$ORDER/status" '{"status":"DELIVERED"}' "$FIRST"; check "delivered" 200 '.status == "DELIVERED"'
 
+call GET "/api/orders/$ORDER2" "" "$CUSTOMER"; REAL=$(jq -r .status <<<"$BODY")
+call POST /api/support/ask '{"question":"Where is my order, and why is it late?"}' "$CUSTOMER"
+check "support answer matches the order" 200 ".order_id == \"$ORDER2\" and .status == \"$REAL\" and .grounded and (.answer | length > 0)"
+echo "      answered by: $(jq -r '.model // .source' <<<"$BODY")"
+call POST /api/support/ask "{\"question\":\"where?\",\"order_id\":\"$ORDER2\"}" "$RIDER"; check "support is for customers" 403 '.error.code == "FORBIDDEN"'
+
 echo "      (waiting for an ignored offer to expire)"
 while [ $(($(date +%s) - IGNORED_AT)) -lt 32 ]; do sleep 1; done
 call POST "/api/riders/$SLOW_ID/offers/$IGNORED/accept" "" "$SLOW"; check "accept after 30 seconds" 410 '.error.code == "OFFER_EXPIRED"'
@@ -174,6 +180,7 @@ call GET "/api/orders/$ORDER2/track" "" "$RIDER"; check "tracking is for the cus
 echo "== safety"
 call GET /api/admin/invariants "" "$CUSTOMER"; check "safety report is for admins" 403 '.error.code == "FORBIDDEN"'
 if [ -n "${ADMIN:-}" ]; then
+  call GET /api/admin/delays "" "$ADMIN"; check "delay report for ops" 200 '(.counts | type) == "object" and .last_24h.orders > 0'
   call GET /api/admin/invariants "" "$ADMIN"; check "no broken promises in the whole database" 200 '.ok and .checked.orders > 0'
 fi
 
