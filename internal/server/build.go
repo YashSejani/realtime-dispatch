@@ -21,6 +21,7 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
+	"github.com/YashSejani/realtime-dispatch/internal/support"
 	"github.com/YashSejani/realtime-dispatch/internal/tracking"
 )
 
@@ -71,6 +72,12 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 
 	orderSvc := orders.NewService(st, publisher, riderSvc, queue)
 	hub := tracking.NewHub(rdb)
+	var models []support.Model
+	if cfg.LLMKey != "" {
+		for _, name := range cfg.LLMModels {
+			models = append(models, support.NewGemini(name, cfg.LLMKey))
+		}
+	}
 	deps := Deps{
 		Tokens:      tokens,
 		Auth:        authSvc,
@@ -81,6 +88,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		Dispatch:    dispatchSvc,
 		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
 		Admin:       admin.NewHandler(st),
+		Support:     support.NewService(st, orderSvc, support.NewChain(models...)),
 		Checks: map[string]func(context.Context) error{
 			"postgres": st.Pool.Ping,
 			"redis":    func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
@@ -92,6 +100,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 	loops.Go(func() { riderSvc.Run(loopCtx) })
 	loops.Go(func() { dispatchSvc.Run(loopCtx) })
 	loops.Go(func() { hub.Run(loopCtx) })
+	loops.Go(func() { orderSvc.RunDelays(loopCtx) })
 	return NewRouter(deps), cleanup, nil
 }
 

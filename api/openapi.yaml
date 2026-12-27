@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Order dispatch and live tracking backend.
 
@@ -17,6 +17,7 @@ tags:
   - name: Orders
   - name: Riders
   - name: Payments
+  - name: Support
   - name: Admin
   - name: Test hooks
   - name: System
@@ -378,6 +379,82 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "410": {$ref: "#/components/responses/Gone"}
+  /api/support/ask:
+    post:
+      tags: [Support]
+      summary: Ask a question about an order
+      description: |
+        An AI answers, but only with facts it looked up with tools, and the server checks
+        its answer against those facts. If the AI is wrong, slow or not available, a
+        template built from the same facts answers instead (`source: template`), so there
+        is always a correct answer.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: {type: string, maxLength: 1000, example: "Why is my order late?", description: "`message` and `query` work too"}
+                order_id: {type: string, format: uuid, description: "Left out, the customer's latest order is used. Required for admins."}
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [answer, order_id, status, grounded, source, tool_calls]
+                properties:
+                  answer: {type: string, example: Your food is ready and we are looking for a rider. It should arrive in about 17 minutes.}
+                  order_id: {type: string, format: uuid}
+                  status: {$ref: "#/components/schemas/OrderStatus"}
+                  eta_seconds: {type: [integer, "null"]}
+                  delay_reason: {$ref: "#/components/schemas/DelayReason"}
+                  grounded: {type: boolean, description: The answer was checked against the facts}
+                  source: {type: string, enum: [llm, template]}
+                  model: {type: string, description: Which AI model answered}
+                  tool_calls:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string, enum: [get_order_status, get_order_timeline, get_rider_location, get_eta, classify_delay]}
+                        result: {type: object, additionalProperties: true}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/admin/delays:
+    get:
+      tags: [Admin]
+      summary: Which orders are late now, and why
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Active orders of the last 24 hours, and what slowed orders down in that time
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  counts: {type: object, additionalProperties: {type: integer}, example: {ON_TIME: 12, NO_RIDER_AVAILABLE: 2}}
+                  orders:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        order_id: {type: string, format: uuid}
+                        status: {$ref: "#/components/schemas/OrderStatus"}
+                        delay_reason: {$ref: "#/components/schemas/DelayReason"}
+                        restaurant_id: {type: string, format: uuid}
+                        rider_id: {type: [string, "null"], format: uuid}
+                        created_at: {type: string, format: date-time}
+                  last_24h: {type: object, additionalProperties: {type: integer}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
   /api/admin/invariants:
     get:
       tags: [Admin]
@@ -552,7 +629,7 @@ components:
         delivery_fee: {type: number}
         surge_multiplier: {type: number}
         drop: {type: object, properties: {lat: {type: number}, lng: {type: number}}}
-        delay_reason: {type: [string, "null"]}
+        delay_reason: {$ref: "#/components/schemas/DelayReason"}
         eta_seconds: {type: [integer, "null"], description: "Seconds until delivery. Null before payment, after the end, and in lists."}
         created_at: {type: string, format: date-time}
         paid_at: {type: [string, "null"], format: date-time}
@@ -563,6 +640,10 @@ components:
         delivered_at: {type: [string, "null"], format: date-time}
         cancelled_at: {type: [string, "null"], format: date-time}
         updated_at: {type: string, format: date-time}
+    DelayReason:
+      type: [string, "null"]
+      enum: [PAYMENT_PENDING, KITCHEN_DELAY, NO_RIDER_AVAILABLE, RIDER_OFFLINE, RIDER_DELAYED_TO_PICKUP, SLOW_ROUTE, ON_TIME, null]
+      description: Why the order is late. Null (in orders) or `ON_TIME` (in support answers) if it isn't.
     Role: {type: string, enum: [customer, restaurant, rider, admin]}
     Session:
       type: object

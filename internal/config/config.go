@@ -21,7 +21,15 @@ type Config struct {
 	EvalEnabled   bool
 	// DispatchWorkers is how many orders are matched with riders at the same time.
 	DispatchWorkers int
+	// LLMKey is empty when AI is off; support then answers with templates.
+	LLMKey string
+	// LLMModels are tried in this order, see support.Chain.
+	LLMModels []string
 }
+
+// defaultModels were measured on Gemini's free tier on 27 Dec 2026: the best ones that
+// answer within seconds first. The last two are stronger but were overloaded.
+var defaultModels = []string{"gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"}
 
 func Load() (Config, error) {
 	c := Config{
@@ -61,6 +69,20 @@ func Load() (Config, error) {
 			errs = append(errs, fmt.Errorf("EVAL_ENABLED must be true or false, got %q", v))
 		}
 		c.EvalEnabled = b
+	}
+	if key := strings.TrimSpace(os.Getenv("LLM_API_KEY")); key != "replace_me" {
+		c.LLMKey = key
+	}
+	for m := range strings.SplitSeq(os.Getenv("LLM_MODEL"), ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			c.LLMModels = append(c.LLMModels, m)
+		}
+	}
+	if len(c.LLMModels) == 0 {
+		c.LLMModels = defaultModels
+	}
+	if p := os.Getenv("LLM_PROVIDER"); p != "" && p != "gemini" {
+		errs = append(errs, fmt.Errorf("LLM_PROVIDER must be gemini, got %q", p))
 	}
 	c.DispatchWorkers = 8
 	if v := os.Getenv("DISPATCH_WORKERS"); v != "" {
