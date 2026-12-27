@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +50,9 @@ func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	code, err := run(m)
 	if err != nil {
-		log.Fatal(err)
+		// Not log.Fatal: with the logger above, its message would be dropped.
+		fmt.Fprintln(os.Stderr, "test setup failed:", err)
+		code = 1
 	}
 	os.Exit(code)
 }
