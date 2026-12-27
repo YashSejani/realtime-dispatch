@@ -101,22 +101,24 @@ go run ./cmd/simulator -base https://realtime-dispatch.onrender.com
 
 It takes the admin login from `ADMIN_EMAIL` and `ADMIN_PASSWORD` to also read the server's own safety report (`GET /api/admin/invariants`) every 10 seconds. It exits with 1 if any promise was broken or an order wasn't delivered. Riders drive about 10 times faster than in real life, so a run takes minutes and not an evening.
 
-Last run against the live link, on 23 Dec 2026, with 300 orders over 2 minutes and 100 riders:
+Last run against the live link, on 27 Dec 2026: 300 orders over 2 minutes with only 60 riders (`-riders 60`), so that there is a real shortage:
 
 ```
---- Report (4m27s) ---
+--- Report (4m33s) ---
 Orders: 300 created, 300 assigned, 300 delivered
-Time from READY to a rider accepting: p50 4.1s, p95 35.2s, slowest 102.6s
-Requests: 17313 (65 per second), p50 99 ms, p95 126 ms
-     42  late accepts refused with 410
-     18  offers rejected
-     28  orders sent twice
-     27  safety reports from the server
-     32  webhooks sent twice
+Time from READY to a rider accepting: p50 4.9s, p95 51.3s, slowest 136.7s
+Requests: 9753 (36 per second), p50 99 ms, p95 125 ms
+     26  late accepts refused with 410
+     14  offers rejected
+     22  orders carried together with another on the same route
+     26  orders sent twice
+     81  orders with a surge price
+     28  safety reports from the server
+     21  webhooks sent twice
 Broken promises: 0 (no order with two riders, no rider over capacity, no late accept)
 ```
 
-The longest waits come from riders who ignore an offer on purpose: each one costs the order 30 seconds, and the slowest order was ignored three times.
+The long waits have two causes: riders who ignore an offer on purpose, which costs an order 30 seconds each time, and too few riders for the rush. With 100 riders, 95% of the orders had a rider within 35 seconds (23 Dec).
 
 ## AI usage log
 
