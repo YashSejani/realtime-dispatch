@@ -43,14 +43,14 @@ type Input struct {
 
 // Estimate returns the time left until the food arrives.
 func Estimate(in Input) (time.Duration, Phase) {
-	trip := ride(in.Pickup, in.Drop, in.SpeedKmh)
+	trip := Ride(in.Pickup, in.Drop, in.SpeedKmh)
 	switch {
 	case in.PickedUp && in.Rider != nil:
-		return ride(*in.Rider, in.Drop, in.SpeedKmh), ToCustomer
+		return Ride(*in.Rider, in.Drop, in.SpeedKmh), ToCustomer
 	case in.PickedUp:
 		return trip, ToCustomer
 	case in.Assigned && in.Rider != nil:
-		return ride(*in.Rider, in.Pickup, in.SpeedKmh) + handover + trip, ToRestaurant
+		return Ride(*in.Rider, in.Pickup, in.SpeedKmh) + handover + trip, ToRestaurant
 	case in.Assigned:
 		return typicalPickup + trip, ToRestaurant
 	default:
@@ -58,14 +58,17 @@ func Estimate(in Input) (time.Duration, Phase) {
 	}
 }
 
-func ride(from, to Point, kmh *float64) time.Duration {
+// Ride is how long a trip by road takes.
+func Ride(from, to Point, kmh *float64) time.Duration {
 	v := float64(defaultKmh)
 	if kmh != nil {
 		v = min(maxKmh, max(minKmh, *kmh))
 	}
-	meters := geo.DistanceMeters(from.Lat, from.Lng, to.Lat, to.Lng) * roadFactor
-	return time.Duration(meters / (v / 3.6) * float64(time.Second))
+	return time.Duration(Meters(from, to) * roadFactor / (v / 3.6) * float64(time.Second))
 }
+
+// Meters is the straight-line distance.
+func Meters(a, b Point) float64 { return geo.DistanceMeters(a.Lat, a.Lng, b.Lat, b.Lng) }
 
 // Arrival turns the time left into a clock time. If that is close to the arrival
 // time we showed before, it stays the same, so the customer sees a calm countdown.

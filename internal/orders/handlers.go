@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
+	"github.com/YashSejani/realtime-dispatch/internal/delay"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx/apierr"
 	"github.com/YashSejani/realtime-dispatch/internal/store/db"
@@ -21,7 +22,11 @@ func (s *Service) writeOrder(w http.ResponseWriter, r *http.Request, status int,
 	if err != nil {
 		return err
 	}
-	v.ETASeconds = s.progressOf(r.Context(), o).ETASeconds
+	p := s.progressOf(r.Context(), o)
+	v.ETASeconds, v.DelayReason = p.ETASeconds, nil
+	if p.DelayReason != delay.OnTime {
+		v.DelayReason = (*string)(&p.DelayReason)
+	}
 	return httpx.WriteJSON(w, status, v)
 }
 

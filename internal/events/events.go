@@ -74,6 +74,12 @@ func queue(ctx context.Context, pipe redis.Pipeliner, orderID uuid.UUID, m Messa
 
 type Publisher struct{ rdb *redis.Client }
 
+// RecentChanges says whether anything changed in the last minutes.
+func (p *Publisher) RecentChanges(ctx context.Context) (bool, error) {
+	n, err := p.rdb.Exists(ctx, DirtyKey).Result()
+	return n > 0, err
+}
+
 func NewPublisher(rdb *redis.Client) *Publisher { return &Publisher{rdb: rdb} }
 
 // Status announces a status change. Call it only after the transaction commits,

@@ -28,6 +28,9 @@ const (
 
 var allStatuses = []Status{Placed, Accepted, Ready, PickedUp, Delivered, Cancelled}
 
+// AllStatuses returns every status an order can have.
+func AllStatuses() []Status { return slices.Clone(allStatuses) }
+
 const (
 	Unpaid        = "PENDING"
 	Paid          = "PAID"

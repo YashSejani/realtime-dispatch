@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/YashSejani/realtime-dispatch/internal/auth"
+	"github.com/YashSejani/realtime-dispatch/internal/delay"
 	"github.com/YashSejani/realtime-dispatch/internal/eta"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store/db"
@@ -21,6 +22,8 @@ type Progress struct {
 	ETASeconds *int64
 	ETAAt      *time.Time
 	Phase      eta.Phase
+	// DelayReason is worked out now, so it can be fresher than Order.DelayReason.
+	DelayReason delay.Reason
 }
 
 func (p Progress) Finished() bool {
@@ -38,8 +41,11 @@ func (s *Service) Progress(ctx context.Context, id uuid.UUID, p auth.Principal) 
 
 // progressOf never fails: an order without an arrival time is better than no order.
 func (s *Service) progressOf(ctx context.Context, o db.Order) Progress {
-	out := Progress{Order: o}
-	if s := Status(o.Status); s != Accepted && s != Ready && s != PickedUp {
+	out := Progress{Order: o, DelayReason: delay.OnTime}
+	if o.DelayReason != nil {
+		out.DelayReason = delay.Reason(*o.DelayReason)
+	}
+	if out.Finished() {
 		return out
 	}
 	restaurant, err := s.store.GetRestaurant(ctx, o.RestaurantID)
@@ -48,6 +54,10 @@ func (s *Service) progressOf(ctx context.Context, o db.Order) Progress {
 		return out
 	}
 	now := time.Now()
+	if o.Status == string(Placed) {
+		out.DelayReason = classify(o, restaurant, nil, now)
+		return out // no arrival time before the payment
+	}
 	in := eta.Input{
 		Pickup: eta.Point{Lat: restaurant.Lat, Lng: restaurant.Lng}, Drop: eta.Point{Lat: o.DropLat, Lng: o.DropLng},
 		Assigned: o.RiderID != nil, PickedUp: o.Status == string(PickedUp),
@@ -60,6 +70,9 @@ func (s *Service) progressOf(ctx context.Context, o db.Order) Progress {
 		if out.Rider, shown, err = s.riders.LastFix(ctx, *o.RiderID, o.ID); err != nil {
 			slog.WarnContext(ctx, "rider position not available", "order_id", o.ID, "err", err)
 		}
+	}
+	if err == nil { // without Redis every rider would look offline
+		out.DelayReason = classify(o, restaurant, out.Rider, now)
 	}
 	if out.Rider != nil {
 		in.Rider, in.SpeedKmh = &eta.Point{Lat: out.Rider.Lat, Lng: out.Rider.Lng}, out.Rider.SpeedKmh
