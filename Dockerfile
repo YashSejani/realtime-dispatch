@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 # Modules first, so a code-only change reuses this layer.
 COPY go.mod go.sum ./
