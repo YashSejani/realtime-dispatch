@@ -64,6 +64,7 @@ var (
 	ErrPaymentPending    = def(409, "PAYMENT_PENDING", "order has not been paid yet")
 	ErrAlreadyAssigned   = def(409, "ALREADY_ASSIGNED", "order already has a rider")
 	ErrOfferNotPending   = def(409, "OFFER_NOT_PENDING", "offer has already been answered")
+	ErrDuplicateEvent    = def(409, "DUPLICATE_EVENT", "this webhook event was already processed")
 	ErrEmailTaken        = def(409, "EMAIL_TAKEN", "an account with this email already exists")
 
 	ErrOfferExpired = def(410, "OFFER_EXPIRED", "offer has expired")

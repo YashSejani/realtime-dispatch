@@ -105,9 +105,9 @@ pay "evt-$KEY" "$ORDER" 271 wrong-secret; check "forged webhook" 401 '.error.cod
 pay "evt-$KEY" "$ORDER" 271 "$SECRET" "$(($(date +%s) - 600))"; check "old webhook" 401 '.error.code == "STALE_SIGNATURE"'
 pay "evt-low-$KEY" "$ORDER" 1; check "wrong amount" 422 '.error.code == "AMOUNT_MISMATCH"'
 call GET "/api/orders/$ORDER" "" "$CUSTOMER"; check "order still unpaid" 200 '.status == "PLACED" and .payment_status == "PENDING"'
-pay "evt-$KEY" "$ORDER" 271; check "payment accepts the order" 200 '.duplicate == false and .order.status == "ACCEPTED" and .order.payment_status == "PAID"'
+pay "evt-$KEY" "$ORDER" 271; check "payment accepts the order" 200 '.received and .order.status == "ACCEPTED" and .order.payment_status == "PAID"'
 call GET "/api/orders/$ORDER" "" "$CUSTOMER"; BEFORE=$(jq -S 'del(.eta_seconds)' <<<"$BODY") # the arrival time counts down by itself
-pay "evt-$KEY" "$ORDER" 271; check "replayed webhook" 200 '.duplicate == true'
+pay "evt-$KEY" "$ORDER" 271; check "replayed webhook" 409 '.error.code == "DUPLICATE_EVENT"'
 call GET "/api/orders/$ORDER" "" "$CUSTOMER"
 [ "$BEFORE" = "$(jq -S 'del(.eta_seconds)' <<<"$BODY")" ] && SAME=true || SAME=false
 check "replay changed nothing" 200 "$SAME"

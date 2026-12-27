@@ -47,9 +47,8 @@ type succeededEvent struct {
 }
 
 type response struct {
-	Received  bool         `json:"received"`
-	Duplicate bool         `json:"duplicate"`
-	Order     *orders.View `json:"order,omitempty"`
+	Received bool         `json:"received"`
+	Order    *orders.View `json:"order,omitempty"`
 }
 
 type Webhook struct {
@@ -103,7 +102,10 @@ func (h *Webhook) succeeded(w http.ResponseWriter, r *http.Request, eventID stri
 	}
 	switch outcome {
 	case "":
-		return httpx.WriteJSON(w, http.StatusOK, response{Received: true, Duplicate: true})
+		// Nothing was changed. The problem statement asks for replays to be rejected. A
+		// provider that repeats an event because our first answer got lost sees from the
+		// code that it was processed.
+		return apierr.ErrDuplicateEvent.WithDetails(map[string]any{"event_id": eventID})
 	case amountMismatch:
 		slog.WarnContext(ctx, "payment amount mismatch", "order_id", orderID, "event_id", eventID,
 			"paid_paise", paise, "total_paise", order.TotalPaise)

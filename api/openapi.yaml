@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.9.0
+  version: 1.0.0
   description: |
     Order dispatch and live tracking backend. **See it move: [live map demo](/demo).**
 
@@ -609,7 +609,7 @@ paths:
         `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`
 
         A valid `payment.succeeded` marks the order paid and moves it to `ACCEPTED`. A repeated
-        event id returns `"duplicate": true` and changes nothing. Timestamps more than
+        event id is rejected with `409 DUPLICATE_EVENT` and changes nothing. Timestamps more than
         5 minutes off are rejected. Other event types are acknowledged and ignored.
       parameters:
         - name: X-Signature
@@ -639,10 +639,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [received, duplicate]
+                required: [received]
                 properties:
                   received: {type: boolean}
-                  duplicate: {type: boolean}
                   order: {$ref: "#/components/schemas/Order"}
         "400":
           description: "`BAD_SIGNATURE_HEADER`, `MALFORMED_JSON` or `VALIDATION_FAILED`"
@@ -651,6 +650,9 @@ paths:
           description: "`INVALID_SIGNATURE` or `STALE_SIGNATURE`"
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: "`DUPLICATE_EVENT`: this event id was already processed; nothing was changed"
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "422":
           description: "`AMOUNT_MISMATCH`; the order can still be paid"
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}

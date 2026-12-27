@@ -17,8 +17,10 @@ func TestSameWebhookSentAtOncePaysOnce(t *testing.T) {
 	id, event := w.newOrder(t).str("id"), uuid.NewString()
 	applied := 0
 	for _, r := range inParallel(10, func(int) reply { return pay(t, event, id, 280) }) {
-		if r.want(t, 200, "").body["duplicate"] == false {
+		if r.status == 200 {
 			applied++
+		} else {
+			r.want(t, 409, "DUPLICATE_EVENT")
 		}
 	}
 	if applied != 1 {
@@ -37,12 +39,18 @@ func TestReplayChangesNothing(t *testing.T) {
 	id, event := w.newOrder(t).str("id"), uuid.NewString()
 	pay(t, event, id, 280).want(t, 200, "")
 	get := func() string {
-		b, _ := json.Marshal(call(t, "GET", "/api/orders/"+id, w.Customers[0].Token, nil).want(t, 200, "").body)
+		order := call(t, "GET", "/api/orders/"+id, w.Customers[0].Token, nil).want(t, 200, "").body
+		delete(order, "eta_seconds") // counts down by itself
+		b, _ := json.Marshal(order)
 		return string(b)
 	}
 	before := get()
-	if r := pay(t, event, id, 280).want(t, 200, ""); r.body["duplicate"] != true {
-		t.Errorf("not reported as duplicate: %v", r.body)
+	pay(t, event, id, 280).want(t, 409, "DUPLICATE_EVENT")
+	// Also when the replay pretends to be about another order: the event id is used up.
+	other := w.newOrder(t).str("id")
+	pay(t, event, other, 280).want(t, 409, "DUPLICATE_EVENT")
+	if s := call(t, "GET", "/api/orders/"+other, w.Customers[0].Token, nil).str("payment_status"); s != "PENDING" {
+		t.Errorf("a used event paid another order: %s", s)
 	}
 	if after := get(); after != before {
 		t.Errorf("order changed:\n%s\n%s", before, after)

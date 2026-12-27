@@ -189,13 +189,14 @@ func (s *simulation) placeOrder(ctx context.Context, i int) {
 		}
 		s.stats.add("orders sent twice")
 	}
-	if !s.pay(ctx, o) {
+	if !s.expect(ctx, "payment webhook", s.pay(ctx, o), 200, 409) { // 409: our first try worked, but its answer got lost
 		s.giveUp()
 		return
 	}
 	if rand.Float64() < 0.1 { // the provider sends the event again
-		s.pay(ctx, o)
-		s.stats.add("webhooks sent twice")
+		if s.expect(ctx, "repeated webhook", s.pay(ctx, o), 409) {
+			s.stats.add("repeated webhooks refused with 409")
+		}
 	}
 	sleep(ctx, 2*time.Second+time.Duration(rand.Int64N(int64(4*time.Second)))) // cooking
 	code := s.api.call(ctx, "POST", "/api/orders/"+o.ID+"/status", kitchen.Token, map[string]string{"status": "READY"}, nil)
@@ -206,11 +207,10 @@ func (s *simulation) placeOrder(ctx context.Context, i int) {
 
 func (s *simulation) giveUp() { s.mu.Lock(); s.failed++; s.mu.Unlock() }
 
-func (s *simulation) pay(ctx context.Context, o order) bool {
+func (s *simulation) pay(ctx context.Context, o order) int {
 	body, _ := json.Marshal(map[string]any{"id": "evt-sim-" + o.ID, "type": "payment.succeeded",
 		"data": map[string]any{"order_id": o.ID, "amount": o.Total}})
-	code := s.api.call(ctx, "POST", "/api/payments/webhook", "", body, nil, "X-Signature", payments.Sign(s.secret, time.Now(), body))
-	return s.expect(ctx, "payment webhook", code, 200)
+	return s.api.call(ctx, "POST", "/api/payments/webhook", "", body, nil, "X-Signature", payments.Sign(s.secret, time.Now(), body))
 }
 
 func (s *simulation) assigned(orderID, riderID string) {
