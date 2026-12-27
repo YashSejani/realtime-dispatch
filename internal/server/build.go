@@ -90,7 +90,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		Riders:      riderSvc,
 		Dispatch:    dispatchSvc,
 		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
-		Admin:       admin.NewHandler(st),
+		Admin:       admin.NewHandler(st, authSvc),
 		Surge:       surgeSvc,
 		Support:     support.NewService(st, orderSvc, support.NewChain(models...)),
 		Checks: map[string]func(context.Context) error{

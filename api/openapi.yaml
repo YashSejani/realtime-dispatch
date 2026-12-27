@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.8.0
+  version: 0.9.0
   description: |
-    Order dispatch and live tracking backend.
+    Order dispatch and live tracking backend. **See it move: [live map demo](/demo).**
 
     **Getting a token:** call `POST /api/eval/actors` to create test riders, restaurants
     and customers with ready-made tokens, or register and log in. Send the token as
@@ -267,6 +267,7 @@ paths:
         | `snapshot` | `order_id, status, rider_id, location, eta_seconds, eta_at, phase` |
         | `status` | `order_id, status, at` |
         | `assigned` | `order_id, rider_id, at` |
+        | `released` | `order_id, at` (an admin took the rider off; a new one is being looked for) |
         | `location` | `order_id, rider_id, lat, lng, at` (every ping) |
         | `eta` | `order_id, eta_seconds, eta_at, phase` |
 
@@ -485,6 +486,97 @@ paths:
                         multiplier: {type: number, enum: [1, 1.25, 1.5]}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+  /api/admin/restaurants:
+    post:
+      tags: [Admin]
+      summary: Add a restaurant with its menu and login
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name, lat, lng]
+              properties:
+                email: {type: string, format: email, example: kitchen@example.com}
+                password: {type: string, minLength: 8, maxLength: 72, description: "Left out, a random one is created"}
+                name: {type: string, maxLength: 100, example: Tandoor House}
+                lat: {type: number, example: 12.9716}
+                lng: {type: number, example: 77.5946}
+                avg_prep_secs: {type: integer, minimum: 60, maximum: 7200, default: 900}
+                menu: {type: array, maxItems: 100, items: {type: object, required: [name, price], properties: {name: {type: string}, price: {type: number, description: Rupees}}}}
+      responses:
+        "201":
+          description: The account with its login
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  role: {$ref: "#/components/schemas/Role"}
+                  email: {type: string}
+                  password: {type: string, description: "Only if none was sent. It is shown once."}
+                  token: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/admin/riders:
+    post:
+      tags: [Admin]
+      summary: Add a rider with a login (offline until the first ping)
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name]
+              properties:
+                email: {type: string, format: email, example: rider@example.com}
+                password: {type: string, minLength: 8, maxLength: 72, description: "Left out, a random one is created"}
+                name: {type: string, maxLength: 100, example: Ravi}
+                capacity: {type: integer, minimum: 1, maximum: 5, default: 2}
+      responses:
+        "201":
+          description: The account with its login
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  role: {$ref: "#/components/schemas/Role"}
+                  email: {type: string}
+                  password: {type: string, description: "Only if none was sent. It is shown once."}
+                  token: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/admin/orders/{id}/reassign:
+    post:
+      tags: [Admin]
+      summary: Take the order from its rider and look for another one
+      description: |
+        For a rider who disappeared before the pickup. Only while the order is `READY`; that
+        rider isn't asked again. Without a rider, it starts the search again.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/OrderID"}]
+      requestBody:
+        required: false
+        content: {application/json: {schema: {type: object, properties: {reason: {type: string, maxLength: 500}}}}}
+      responses:
+        "200":
+          description: The order, now without a rider
+          content: {application/json: {schema: {$ref: "#/components/schemas/Order"}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
   /api/admin/invariants:
     get:
       tags: [Admin]

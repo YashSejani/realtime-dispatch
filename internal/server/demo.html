@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live tracking demo · realtime-dispatch</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+<style>
+  :root { --ink:#1d2430; --soft:#667085; --line:#e4e7ec; --bg:#f6f7f9; --card:#fff; --accent:#d92d20; --ok:#067647; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); height:100vh; display:grid; grid-template-columns:1fr 390px }
+  #map { height:100%; min-height:300px; background:#dfe5ea }
+  aside { overflow-y:auto; padding:22px; background:var(--card); border-left:1px solid var(--line); display:flex; flex-direction:column; gap:18px }
+  h1 { font-size:20px; margin:0; letter-spacing:-.01em } p { margin:4px 0 0; color:var(--soft); font-size:14px }
+  h2 { font-size:13px; margin:0 0 8px; color:var(--soft); font-weight:600 }
+  button { font:inherit; font-weight:600; color:#fff; background:var(--accent); border:0; border-radius:8px; padding:11px 16px; cursor:pointer }
+  button:disabled { background:#98a2b3; cursor:default } button:focus-visible, input:focus-visible { outline:3px solid #fda29b; outline-offset:1px }
+  #start { width:100% }
+  .eta { display:flex; justify-content:space-between; align-items:baseline; border-block:1px solid var(--line); padding:12px 0 }
+  #eta { font-size:30px; font-weight:700; letter-spacing:-.02em; font-variant-numeric:tabular-nums } #phase { color:var(--soft); font-size:14px }
+  ol { list-style:none; margin:0; padding:0 } #steps li { position:relative; padding:0 0 13px 27px; color:#98a2b3 }
+  #steps li::before { content:""; position:absolute; left:3px; top:5px; width:12px; height:12px; border-radius:50%; background:#d0d5dd }
+  #steps li:not(:last-child)::after { content:""; position:absolute; left:8px; top:20px; bottom:-2px; width:2px; background:var(--line) }
+  #steps li.done { color:var(--ink) } #steps li.done::before { background:var(--ok) }
+  #steps small { display:block; color:var(--soft) }
+  form { display:flex; gap:8px } input { flex:1; min-width:0; font:inherit; padding:10px 12px; border:1px solid #d0d5dd; border-radius:8px }
+  #answer { margin-top:10px; color:var(--ink); font-size:15px } #answer small { display:block; color:var(--soft) }
+  #log { font:12px/1.55 ui-monospace,Menlo,Consolas,monospace; max-height:190px; overflow-y:auto; background:var(--bg); border-radius:8px; padding:10px 12px; overflow-wrap:anywhere }
+  #log b { font-weight:600; color:var(--accent) } #error { color:var(--accent); font-weight:600; margin:0 }
+  .pin { display:grid; place-items:center; width:38px; height:38px; border-radius:50%; background:#fff; border:2px solid var(--ink); font-size:20px; box-shadow:0 2px 6px #0003 }
+  .pin.rider { border-color:var(--accent); } .pin.idle { width:28px; height:28px; font-size:14px; opacity:.65; border-color:#98a2b3 }
+  .leaflet-marker-icon.moving { transition:transform 1s linear } .zooming .leaflet-marker-icon.moving { transition:none }
+  @media (prefers-reduced-motion:reduce) { .leaflet-marker-icon.moving { transition:none } }
+  @media (max-width:820px) { body { height:auto; grid-template-columns:1fr } #map { height:46vh } aside { border-left:0; border-top:1px solid var(--line) } }
+</style>
+</head>
+<body>
+<div id="map" role="region" aria-label="Map with the rider's position"></div>
+<aside>
+  <div><h1>Live tracking demo</h1><p>Places a real order on this server and delivers it in under a minute. You see what the customer sees; the rider is sped up.</p></div>
+  <button id="start">Start a delivery</button>
+  <p id="error" role="alert" hidden></p>
+  <div class="eta"><span id="eta" aria-live="polite">–</span><span id="phase">No order yet</span></div>
+  <ol id="steps">
+    <li data-step="PLACED">Order placed</li><li data-step="ACCEPTED">Paid and accepted</li><li data-step="READY">Food is ready</li>
+    <li data-step="assigned">Rider assigned</li><li data-step="PICKED_UP">Picked up</li><li data-step="DELIVERED">Delivered</li>
+  </ol>
+  <div><h2>Ask support about this order</h2>
+    <form id="ask"><input id="question" value="Where is my order?" maxlength="300" aria-label="Your question"><button id="send" disabled>Ask</button></form>
+    <div id="answer" aria-live="polite"></div></div>
+  <div><h2>Events from the server</h2><div id="log">Nothing yet.</div></div>
+</aside>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), sleep = ms => new Promise(r => setTimeout(r, ms));
+// The public test secret from the problem statement. The page plays the payment provider.
+const WEBHOOK_SECRET = "whsec_aiopen_r2_test";
+// Jaipur, away from the usual test area, so the demo doesn't meet riders of other tests.
+const TOWN = { lat: 26.9124 + (Math.random() - .5) * .01, lng: 75.7873 + (Math.random() - .5) * .01 };
+
+const map = L.map("map", { zoomSnap: .5 }).setView([TOWN.lat, TOWN.lng], 14);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map);
+const layer = L.layerGroup().addTo(map);
+// The rider glides between positions, but must not glide while the map itself zooms.
+map.on("zoomstart", () => $("map").classList.add("zooming")).on("zoomend", () => setTimeout(() => $("map").classList.remove("zooming"), 50));
+const pin = (at, emoji, kind, title) => L.marker([at.lat, at.lng], { title, alt: title,
+  icon: L.divIcon({ className: kind === "rider" ? "moving" : "", html: `<div class="pin ${kind}">${emoji}</div>`, iconSize: [38, 38] }) }).addTo(layer);
+
+async function api(method, path, token, body, headers = {}) {
+  const res = await fetch(path, { method, body: typeof body === "string" ? body : body && JSON.stringify(body),
+    headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }), ...headers } });
+  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  if (!res.ok) throw Object.assign(new Error(data?.error?.message || "HTTP " + res.status), { status: res.status });
+  return data;
+}
+async function sign(text) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text));
+  return [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ---- What the customer sees: everything below comes from the event stream. ----
+let stream, etaAt, rider, current;
+const PHASES = { PREPARING: "Preparing your food", TO_RESTAURANT: "Rider is going to the restaurant", TO_CUSTOMER: "On the way to you" };
+const ORDER = ["PLACED", "ACCEPTED", "READY", "assigned", "PICKED_UP", "DELIVERED"];
+function done(step, at) {
+  const upTo = ORDER.indexOf(step);
+  document.querySelectorAll("#steps li").forEach((li, i) => {
+    if (i <= upTo) li.classList.add("done");
+    if (i === upTo && !li.querySelector("small")) li.append(Object.assign(document.createElement("small"), { textContent: new Date(at || Date.now()).toLocaleTimeString() }));
+  });
+}
+function showEta(d) { if (d.eta_at) { etaAt = Date.parse(d.eta_at); $("phase").textContent = PHASES[d.phase] || ""; } }
+setInterval(() => { if (etaAt) { const m = Math.max(0, (etaAt - Date.now()) / 60000); $("eta").textContent = m < 1 ? "Arriving now" : Math.round(m) + " min"; } }, 250);
+function moveRider(d) { if (rider) rider.setLatLng([d.lat, d.lng]); else rider = pin(d, "🛵", "rider", "Your rider"); }
+function log(name, data) {
+  if (!log.used) { $("log").textContent = ""; log.used = true; }
+  const line = document.createElement("div"), b = document.createElement("b");
+  b.textContent = name; const { order_id, rider_id, ...rest } = data;
+  line.append(b, " " + JSON.stringify(rest)); $("log").prepend(line);
+  while ($("log").children.length > 60) $("log").lastChild.remove();
+}
+function track(orderId, token) {
+  stream?.close();
+  stream = new EventSource(`/api/orders/${orderId}/track?token=${encodeURIComponent(token)}`);
+  const on = (name, fn) => stream.addEventListener(name, e => { const d = JSON.parse(e.data); log(name, d); fn(d); });
+  on("snapshot", d => { done(d.status); if (d.rider_id) done("assigned"); if (d.location) moveRider(d.location); showEta(d); });
+  on("status", d => { done(d.status, d.at); if (d.status === "DELIVERED" || d.status === "CANCELLED") finish(d.status); });
+  on("assigned", d => done("assigned", d.at));
+  on("released", () => { rider?.remove(); rider = null; });
+  on("location", moveRider);
+  on("eta", showEta);
+}
+function finish(status) { stream.close(); etaAt = null; $("eta").textContent = status === "DELIVERED" ? "Delivered" : "Cancelled"; $("phase").textContent = status === "DELIVERED" ? "Enjoy your meal!" : ""; }
+
+// ---- The other people in the story: provider, kitchen and riders. ----
+const between = (a, b, f) => ({ lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f });
+const around = () => ({ lat: TOWN.lat + (Math.random() - .5) * .022, lng: TOWN.lng + (Math.random() - .5) * .028 });
+const ping = (r, at) => api("POST", `/api/riders/${r.id}/location`, r.token, at);
+async function ride(r, from, to, seconds) { for (let s = 1; s <= seconds; s++) { await ping(r, between(from, to, s / seconds)); await sleep(1000); } }
+
+async function deliver() {
+  const w = await api("POST", "/api/eval/actors", null, { riders: 3, restaurants: 1, customers: 1, near: TOWN });
+  const customer = w.customers[0], kitchen = w.restaurants[0];
+  const { restaurants } = await api("GET", "/api/restaurants?limit=100", customer.token);
+  const shop = restaurants.find(r => r.id === kitchen.id) || TOWN;
+  let home; do { home = around(); } while (map.distance(home, shop) < 1100);
+  layer.clearLayers(); rider = null;
+  pin(shop, "🍳", "", shop.name || "Restaurant"); pin(home, "🏠", "", "Your home");
+  for (const r of w.riders) { r.at = around(); r.pin = pin(r.at, "🛵", "idle", "Free rider"); await ping(r, r.at); }
+  map.fitBounds(L.latLngBounds([shop, home, ...w.riders.map(r => r.at)].map(p => [p.lat, p.lng])), { padding: [32, 32] });
+
+  const order = await api("POST", "/api/orders", customer.token, { restaurant_id: kitchen.id, drop: home,
+    items: [{ name: "Paneer Roll", qty: 2, price: 120 }] }, { "Idempotency-Key": crypto.randomUUID() });
+  current = { id: order.id, token: customer.token }; $("send").disabled = false;
+  track(order.id, customer.token); await sleep(1500);
+
+  const body = JSON.stringify({ id: "evt-demo-" + order.id, type: "payment.succeeded", data: { order_id: order.id, amount: order.total } });
+  const t = Math.floor(Date.now() / 1000);
+  await api("POST", "/api/payments/webhook", null, body, { "X-Signature": `t=${t},v1=${await sign(t + "." + body)}` });
+  await sleep(3000);
+  await api("POST", `/api/orders/${order.id}/status`, kitchen.token, { status: "READY" });
+
+  let taken;
+  for (let i = 0; i < 40 && !taken; i++) {
+    for (const r of w.riders) {
+      const offer = (await api("GET", `/api/riders/${r.id}/offers`, r.token)).offers.find(o => o.order_id === order.id);
+      if (offer) { taken = { r, offer }; break; }
+    }
+    if (!taken) await sleep(500);
+  }
+  if (!taken) throw new Error("no rider was found in time");
+  const { r, offer } = taken; await sleep(1200);
+  await api("POST", `/api/riders/${r.id}/offers/${offer.offer_id}/accept`, r.token);
+  r.pin.remove();
+  await ride(r, r.at, shop, 12);
+  await api("POST", `/api/orders/${order.id}/status`, r.token, { status: "PICKED_UP" });
+  await ride(r, shop, home, 18);
+  await api("POST", `/api/orders/${order.id}/status`, r.token, { status: "DELIVERED" });
+}
+
+function reset() { stream?.close(); etaAt = null; $("eta").textContent = "–"; $("phase").textContent = "Starting…"; $("answer").textContent = ""; $("error").hidden = true;
+  document.querySelectorAll("#steps li").forEach(li => { li.classList.remove("done"); li.querySelector("small")?.remove(); }); $("log").textContent = "Nothing yet."; log.used = false; }
+function fail(e) { $("error").hidden = false; $("error").textContent = e.status === 404 ? "The demo needs the test hook, which is switched off on this server." : "That didn't work: " + e.message + "."; }
+
+$("start").onclick = async () => {
+  $("start").disabled = true; $("start").textContent = "Delivering…"; reset();
+  try { await deliver(); } catch (e) { fail(e); }
+  $("start").disabled = false; $("start").textContent = "Start another delivery";
+};
+$("ask").onsubmit = async e => {
+  e.preventDefault(); if (!current) return;
+  $("send").disabled = true; $("answer").textContent = "Looking it up…";
+  try {
+    const a = await api("POST", "/api/support/ask", current.token, { question: $("question").value, order_id: current.id });
+    $("answer").textContent = a.answer;
+    $("answer").append(Object.assign(document.createElement("small"), { textContent: a.source === "llm" ? `Written by ${a.model}, checked against the order` : "Built from the order's data" }));
+  } catch (err) { $("answer").textContent = "That didn't work: " + err.message + "."; }
+  $("send").disabled = false;
+};
+// To follow an existing order: /demo#order=<id>&token=<customer token>. The part after # never leaves the browser.
+const link = new URLSearchParams(location.hash.slice(1));
+if (link.get("order") && link.get("token")) { current = { id: link.get("order"), token: link.get("token") }; $("send").disabled = false; $("phase").textContent = "Connecting…"; track(current.id, current.token); }
+</script>
+</body>
+</html>

@@ -51,7 +51,7 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 			documented[strings.ToUpper(method)+" "+path] = true
 		}
 	}
-	skip := regexp.MustCompile(`^GET (/|/docs|/openapi\.yaml)$`)
+	skip := regexp.MustCompile(`^GET (/|/docs|/demo|/openapi\.yaml)$`)
 	err := chi.Walk(NewRouter(testDeps()), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		key := method + " " + route
 		if !documented[key] && !skip.MatchString(key) {
@@ -65,6 +65,29 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	}
 	for key := range documented {
 		t.Errorf("%s is documented but not routed", key)
+	}
+}
+
+// Every API route must refuse a request without a token, unless it's on this list. A new
+// route that forgets its role check fails here.
+func TestNoRouteIsOpenByAccident(t *testing.T) {
+	open := map[string]bool{"POST /api/auth/register": true, "POST /api/auth/login": true,
+		"POST /api/payments/webhook": true, "POST /api/eval/actors": true}
+	router := NewRouter(testDeps())
+	checked := 0
+	_ = chi.Walk(router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if !strings.HasPrefix(route, "/api/") || open[method+" "+route] {
+			return nil
+		}
+		checked++
+		path := regexp.MustCompile(`\{\w+\}`).ReplaceAllString(route, "00000000-0000-4000-8000-000000000000")
+		if rec := do(router, method, path); rec.Code != 401 {
+			t.Errorf("%s %s answered %d without a token", method, route, rec.Code)
+		}
+		return nil
+	})
+	if checked < 15 {
+		t.Errorf("only %d routes checked", checked)
 	}
 }
 

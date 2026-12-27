@@ -30,6 +30,9 @@ import (
 //go:embed docs.html
 var docsHTML []byte
 
+//go:embed demo.html
+var demoHTML []byte
+
 type Deps struct {
 	Tokens      *auth.Tokens
 	Auth        *auth.Service
@@ -58,6 +61,7 @@ func NewRouter(d Deps) *chi.Mux {
 	// Not a redirect: uptime monitors count that as a failure.
 	r.Get("/", serve("text/html; charset=utf-8", docsHTML))
 	r.Get("/docs", serve("text/html; charset=utf-8", docsHTML))
+	r.Get("/demo", demo)
 	r.Get("/openapi.yaml", serve("application/yaml", api.OpenAPI))
 	r.Get("/healthz", httpx.Handle(healthz))
 	r.Get("/readyz", httpx.Handle(readyz(d.Checks)))
@@ -85,6 +89,9 @@ func NewRouter(d Deps) *chi.Mux {
 		r.With(auth.RequireRole(auth.Admin)).Get("/admin/invariants", httpx.Handle(d.Admin.Invariants))
 		r.With(auth.RequireRole(auth.Admin)).Get("/admin/delays", httpx.Handle(d.Orders.Delays))
 		r.With(auth.RequireRole(auth.Admin)).Get("/admin/surge", httpx.Handle(d.Surge.List))
+		r.With(auth.RequireRole(auth.Admin)).Post("/admin/restaurants", httpx.Handle(d.Admin.CreateRestaurant))
+		r.With(auth.RequireRole(auth.Admin)).Post("/admin/riders", httpx.Handle(d.Admin.CreateRider))
+		r.With(auth.RequireRole(auth.Admin)).Post("/admin/orders/{id}/reassign", httpx.Handle(d.Dispatch.Reassign))
 		r.With(auth.RequireRole(auth.Customer, auth.Admin)).Post("/support/ask", httpx.Handle(d.Support.Ask))
 
 		// No token: the signature proves who is calling.
@@ -95,6 +102,13 @@ func NewRouter(d Deps) *chi.Mux {
 		}
 	})
 	return r
+}
+
+// demo limits what the page may load, so that even a mistake in it can't run foreign code.
+func demo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline' https://unpkg.com; "+
+		"style-src 'unsafe-inline' https://unpkg.com; img-src data: https://tile.openstreetmap.org https://unpkg.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	serve("text/html; charset=utf-8", demoHTML)(w, r)
 }
 
 func serve(contentType string, body []byte) http.HandlerFunc {
