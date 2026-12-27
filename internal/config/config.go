@@ -21,6 +21,7 @@ type Config struct {
 	EvalEnabled   bool
 	// DispatchWorkers is how many orders are matched with riders at the same time.
 	DispatchWorkers int
+	RateLimit       bool
 	// LLMKey is empty when AI is off; support then answers with templates.
 	LLMKey string
 	// LLMModels are tried in this order, see support.Chain.
@@ -83,6 +84,14 @@ func Load() (Config, error) {
 	}
 	if p := os.Getenv("LLM_PROVIDER"); p != "" && p != "gemini" {
 		errs = append(errs, fmt.Errorf("LLM_PROVIDER must be gemini, got %q", p))
+	}
+	c.RateLimit = true
+	if v := os.Getenv("RATE_LIMIT_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("RATE_LIMIT_ENABLED must be true or false, got %q", v))
+		}
+		c.RateLimit = b
 	}
 	c.DispatchWorkers = 8
 	if v := os.Getenv("DISPATCH_WORKERS"); v != "" {
