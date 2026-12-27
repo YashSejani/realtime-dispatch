@@ -541,7 +541,7 @@ If an assigned rider disappears before pickup, an admin can `POST /api/admin/ord
 - **Hub:** each instance holds one Redis `PSUBSCRIBE order:*` connection and fans messages out to local subscribers through `map[orderID]map[*client]struct{}` guarded by a mutex. Each client has a buffered channel; a slow client whose buffer is full is disconnected (it reconnects and gets a fresh snapshot) instead of blocking everyone. This works across multiple instances.
 - Events (each has `id: <unix ms>`):
   ```
-  event: snapshot   data: {"order_id","status","rider","location","eta_seconds","eta_at"}
+  event: snapshot   data: {"order_id","status","rider_id","location","eta_seconds","eta_at","phase"}
   event: status     data: {"order_id","status","at"}
   event: assigned   data: {"order_id","rider_id","at"}
   event: location   data: {"order_id","rider_id","lat","lng","at"}
@@ -549,8 +549,9 @@ If an assigned rider disappears before pickup, an admin can `POST /api/admin/ord
   : heartbeat  (every 15 s, keeps proxies open)
   ```
 - On reconnect (`Last-Event-ID`), the client gets a fresh snapshot; missed location events don't matter because only the latest position is useful.
-- The stream sends the final `status` and closes after `DELIVERED` or `CANCELLED`.
-- Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`; flush after every event. The HTTP server's `WriteTimeout` would kill a long stream, so the SSE handler clears its own deadline with `http.ResponseController.SetWriteDeadline(time.Time{})`.
+- The stream sends the final `status` and closes after `DELIVERED` or `CANCELLED`. A browser then reconnects by itself, so a reconnect (`Last-Event-ID` present) to a finished order gets `204`, which tells it to stop.
+- **No lost or old events while connecting:** the stream subscribes to the hub first and reads the snapshot second, then skips status events that aren't newer than the snapshot. When the hub reconnects to Redis, events may have been missed, so it ends all streams; they come back and get a fresh snapshot.
+- Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`; flush after every event. The HTTP server's `WriteTimeout` would kill a long stream, and `ReadTimeout` would too, so the SSE handler clears the read deadline and sets a new 10 s write deadline for each event with `http.ResponseController`.
 
 **ETA**, recomputed on every ping for each of the rider's active orders (inputs from `rider:{id}:loc` and `order:{id}:route`, no Postgres):
 
@@ -558,13 +559,14 @@ If an assigned rider disappears before pickup, an admin can `POST /api/admin/ord
 d(a,b)   = haversine(a,b) × 1.3                       (road-winding factor)
 v        = clamp(EWMA of observed rider speed, 8, 35) km/h, default 18
 handover = 120 s
-before pickup:  eta = max(d(rider, restaurant)/v, prep_remaining) + handover + d(restaurant, drop)/v
+no rider yet:   eta = prep_remaining + 5 min (find a rider, their ride, handover) + d(restaurant, drop)/v
+before pickup:  eta = d(rider, restaurant)/v + handover + d(restaurant, drop)/v
 after pickup:   eta = d(rider, drop)/v
-not assigned:   eta = prep_remaining + avg_dispatch_wait + d(restaurant, drop)/v
+not paid yet:   no eta
 prep_remaining = max(0, accepted_at + avg_prep_secs − now)   (0 once READY)
 ```
 
-`max(...)` because the rider rides to the restaurant while the food is cooking; the two waits overlap instead of adding. Changes under 30 s are smoothed to stop jitter. It's sensible because it's always in minutes, never below 0, and falls as the rider gets closer.
+A rider is only assigned once the food is ready, so riding and cooking never overlap. If the new arrival time is within 30 s of the one shown last, the old one stays, so the customer sees a calm countdown. It's sensible because it's always in minutes, never below 0, and falls as the rider gets closer.
 
 ---
 
@@ -697,7 +699,8 @@ realtime-dispatch/
 │   ├── orders/                 # handlers, service, statemachine.go, idempotency.go
 │   ├── riders/                 # location ingest, online/offline loop
 │   ├── dispatch/               # worker.go, selector.go, offers.go, expiry.go, reconciler.go, surge.go
-│   ├── tracking/               # hub.go, sse.go, eta.go
+│   ├── eta/                    # arrival time maths, no I/O
+│   ├── tracking/               # hub.go, sse.go
 │   ├── restaurants/            # list with menus
 │   ├── events/                 # publish order changes to Redis Pub/Sub
 │   ├── geo/                    # distance maths
@@ -814,3 +817,7 @@ flowchart LR
 | 30 | The reconciler's idle run every 10 min would keep Neon awake about half the time | Runs only after changes or failures (§13; found in Phase 4) |
 | 31 | The Redis job lock added a failure mode and no safety | Removed; the row lock and the unique index already cover it (§7; found in Phase 4) |
 | 32 | The retry wait grew to 30 s, so orders kept waiting after riders were free again | 5 s, then every 10 s (§7; found by the simulator in Phase 5) |
+| 33 | `ReadTimeout` also cuts SSE streams, after 15 s: Go treats the expired read deadline as a lost client | Clear it per stream (§8; found in Phase 6) |
+| 34 | A browser reconnects forever to the stream of a finished order | `204` on reconnect (§8; found in Phase 6) |
+| 35 | ETA took `max(travel, prep)`, but a rider is only assigned once the food is ready | Dropped from the formula (§8) |
+| 36 | `/` redirected to `/docs`; the uptime monitor counted that as a failure and the app fell asleep | `/` serves the docs directly |

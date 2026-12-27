@@ -18,7 +18,7 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 | M2 | Order state machine, idempotent creation | ✅ |
 | M3 | Rider locations, offline detection | ✅ |
 | M4 | Dispatch | ✅ |
-| M5 | Live tracking and ETA | ⏳ |
+| M5 | Live tracking and ETA | ✅ |
 | M6 | Payment webhook | ✅ |
 | M7 | AI support, delay reasons | ⏳ |
 | G1 | Dispatch race tests | ✅ |
@@ -57,6 +57,27 @@ curl -X POST https://realtime-dispatch.onrender.com/api/eval/actors \
 
 Then send a token as `Authorization: Bearer <token>`. You can also create your own customer account with `POST /api/auth/register`.
 
+## Live tracking
+
+`GET /api/orders/{id}/track` streams an order with server-sent events (SSE): first a snapshot, then every status change, rider position and arrival time, until the order is delivered.
+
+```bash
+curl -N -H "Authorization: Bearer <customer token>" \
+  https://realtime-dispatch.onrender.com/api/orders/<order id>/track
+```
+
+```
+id: 1766800000000
+event: location
+data: {"order_id":"…","rider_id":"…","lat":12.9716,"lng":77.5946,"at":"…"}
+
+id: 1766800000001
+event: eta
+data: {"order_id":"…","eta_seconds":420,"eta_at":"…","phase":"TO_CUSTOMER"}
+```
+
+In a browser, use `new EventSource(url + "?token=" + token)`, because `EventSource` can't send headers.
+
 ## Simulator
 
 A busy evening through the public API: customers order and pay, restaurants cook, and riders drive around, answer offers and deliver. About 10% of the riders' answers come too late and 5% are a no. Some orders and webhooks are sent twice on purpose.
@@ -94,3 +115,4 @@ The longest waits come from riders who ignore an offer on purpose: each one cost
 | 3 | Claude Code wrote rider locations, offline detection and the Redis rebuild on boot, and corrected three gaps in the design (ARCHITECTURE.md §16, 22–24) | _to be filled in after my review_ |
 | 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | _to be filled in after my review_ |
 | 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | _to be filled in after my review_ |
+| 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | _to be filled in after my review_ |
