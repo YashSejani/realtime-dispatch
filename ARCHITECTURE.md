@@ -154,6 +154,7 @@ erDiagram
         text request_hash
         text delay_reason
         int dispatch_attempts
+        timestamptz dispatch_from "search restarted at, else NULL"
         timestamptz created_at
         timestamptz paid_at
         timestamptz accepted_at
@@ -519,7 +520,7 @@ COMMIT; ZREM; XADD dispatch {order_id}   → next best rider (this rider is skip
 
 ### Admin: reassign
 
-If an assigned rider disappears before pickup, an admin can `POST /api/admin/orders/:id/reassign`: in one tx, the accepted offer → `RELEASED`, `orders.rider_id = NULL`, rider `load − 1`, event `RIDER_RELEASED`; after commit, re-enqueue. This is a deliberate human action, never automatic, so the system never silently gives an order a second rider. The delay classifier flags these orders as `RIDER_OFFLINE` for ops.
+If an assigned rider disappears before pickup, an admin can `POST /api/admin/orders/:id/reassign`: in one tx, the accepted offer → `RELEASED`, `orders.rider_id = NULL`, rider `load − 1`, event `RIDER_RELEASED`; after commit, re-enqueue. Only while the order is `READY`: once the food is picked up, it is with that rider. `dispatch_from` restarts the 15 minutes of searching (the order may have been ready for longer), and the released rider is never asked about this order again. Called for an order without a rider, it just restarts the search, which is how ops revive an order that was given up. This is a deliberate human action, never automatic, so the system never silently gives an order a second rider. The delay classifier flags these orders as `RIDER_OFFLINE` for ops.
 
 ### Reliability
 
@@ -546,6 +547,7 @@ If an assigned rider disappears before pickup, an admin can `POST /api/admin/ord
   event: snapshot   data: {"order_id","status","rider_id","location","eta_seconds","eta_at","phase"}
   event: status     data: {"order_id","status","at"}
   event: assigned   data: {"order_id","rider_id","at"}
+  event: released   data: {"order_id","at"}   (reassigned by an admin)
   event: location   data: {"order_id","rider_id","lat","lng","at"}
   event: eta        data: {"order_id","eta_seconds","eta_at","phase":"TO_RESTAURANT|TO_CUSTOMER|PREPARING"}
   : heartbeat  (every 15 s, keeps proxies open)
@@ -681,6 +683,7 @@ A single order and the ops page are classified when someone asks. For lists, a l
 | `GET /api/admin/invariants` | admin | runs the §14 invariant SQL; the simulator uses it on the live URL |
 | `GET /api/admin/surge` | admin | current demand/supply and multiplier per cell (bonus) |
 | `POST /api/eval/actors` | none, only if `EVAL_ENABLED=true` (404 otherwise) | returns tokens |
+| `GET /demo` | public | map page that plays a whole delivery and follows it over SSE |
 | `GET /docs`, `GET /openapi.yaml`, `GET /healthz`, `GET /readyz` | public | `/healthz` = process up, no DB; `/readyz` = DB + Redis |
 
 **Eval hook** `POST /api/eval/actors`: validates `0 ≤ n ≤ 500` for each kind and `rider_capacity` 1–5 (default 2). Creates the users and actors in one transaction at random points within about 2 km of `near`; each restaurant gets a 5-item menu. Riders are marked **online immediately** (seeded into `riders:geo` and `riders:lastseen`, `status = ONLINE`); they go offline after 60 s without pings, exactly like real riders. Each actor gets a JWT (24 h). Response shape exactly as in the brief (extra fields are not added).
@@ -828,3 +831,4 @@ flowchart LR
 | 36 | `/` redirected to `/docs`; the uptime monitor counted that as a failure and the app fell asleep | `/` serves the docs directly |
 | 37 | One fixed AI model would stop answering once its free limit is used up (20 to 500 requests a day) | A chain of models with automatic switching (§10; my idea in Phase 7) |
 | 38 | Comparing only the status left room for invented minutes, riders and refunds | The check covers every number, rider and refund claim (§10; found in Phase 7) |
+| 39 | Reassigning an order that had been ready for over 15 minutes would have been given up at once, and the same rider could be asked again | `dispatch_from` restarts the search; released riders are excluded (§7; found in Phase 9) |

@@ -5,6 +5,7 @@ Order dispatch and live tracking backend for food delivery, built for the "Tomat
 [![CI](https://github.com/YashSejani/realtime-dispatch/actions/workflows/ci.yml/badge.svg)](https://github.com/YashSejani/realtime-dispatch/actions/workflows/ci.yml)
 
 - **Live:** https://realtime-dispatch.onrender.com
+- **Live map demo:** https://realtime-dispatch.onrender.com/demo (press the button and watch a real order being delivered)
 - **API docs:** https://realtime-dispatch.onrender.com/docs
 - **Design, data model and trade-offs:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
@@ -48,6 +49,14 @@ make smoke BASE=https://realtime-dispatch.onrender.com
 Every setting is listed in [.env.example](.env.example).
 
 ## Test logins
+
+| Role | Email | Password |
+|---|---|---|
+| Customer | `customer@demo.tomato.test` | `tomato-demo-2026` |
+| Restaurant | `restaurant@demo.tomato.test` | `tomato-demo-2026` |
+| Rider | `rider@demo.tomato.test` | `tomato-demo-2026` |
+
+Log in with `POST /api/auth/login`. They were made with `go run ./cmd/seed -base <url>`. The admin login isn't public; it comes from the environment.
 
 Create ready-to-use riders, restaurants and customers with tokens:
 
@@ -133,3 +142,4 @@ The long waits have two causes: riders who ignore an offer on purpose, which cos
 | 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | _to be filled in after my review_ |
 | 7 | Claude Code wrote the delay rules, the AI support with tools, the answer check and the model chain | Had the idea to queue several models, so the next one takes over when a limit is reached. _Rest to be filled in after my review_ |
 | 8 | Claude Code wrote rate limiting, batching and surge | _to be filled in after my review_ |
+| 9 | Claude Code wrote admin onboarding, reassign, the seed command and the demo page | _to be filled in after my review_ |
