@@ -77,7 +77,7 @@ func (q *Queue) delay(ctx context.Context, orderID uuid.UUID, readyAt time.Time,
 // MULTI, so a crash can't lose an order in between. Two instances may both move the
 // same order; a second job for it finds nothing to do.
 func (q *Queue) moveDue(ctx context.Context) error {
-	ids, err := q.rdb.ZRangeByScore(ctx, delayedKey, dueBy(time.Now())).Result()
+	ids, err := due(ctx, q.rdb, delayedKey)
 	if err != nil || len(ids) == 0 {
 		return err
 	}

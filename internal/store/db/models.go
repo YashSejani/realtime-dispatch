@@ -62,6 +62,7 @@ type Order struct {
 	DeliveredAt      *time.Time
 	CancelledAt      *time.Time
 	UpdatedAt        time.Time
+	DispatchFrom     *time.Time
 }
 
 type OrderEvent struct {

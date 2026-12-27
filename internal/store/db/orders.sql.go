@@ -13,7 +13,7 @@ import (
 )
 
 const getOrder = `-- name: GetOrder :one
-SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at FROM orders WHERE id = $1
+SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from FROM orders WHERE id = $1
 `
 
 func (q *Queries) GetOrder(ctx context.Context, id uuid.UUID) (Order, error) {
@@ -46,12 +46,13 @@ func (q *Queries) GetOrder(ctx context.Context, id uuid.UUID) (Order, error) {
 		&i.DeliveredAt,
 		&i.CancelledAt,
 		&i.UpdatedAt,
+		&i.DispatchFrom,
 	)
 	return i, err
 }
 
 const getOrderByKey = `-- name: GetOrderByKey :one
-SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at FROM orders WHERE customer_id = $1 AND idempotency_key = $2
+SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from FROM orders WHERE customer_id = $1 AND idempotency_key = $2
 `
 
 type GetOrderByKeyParams struct {
@@ -89,6 +90,7 @@ func (q *Queries) GetOrderByKey(ctx context.Context, arg GetOrderByKeyParams) (O
 		&i.DeliveredAt,
 		&i.CancelledAt,
 		&i.UpdatedAt,
+		&i.DispatchFrom,
 	)
 	return i, err
 }
@@ -98,7 +100,7 @@ INSERT INTO orders (id, customer_id, restaurant_id, items_paise, delivery_fee_pa
                     surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (customer_id, idempotency_key) DO NOTHING
-RETURNING id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at
+RETURNING id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from
 `
 
 type InsertOrderParams struct {
@@ -163,6 +165,7 @@ func (q *Queries) InsertOrder(ctx context.Context, arg InsertOrderParams) (Order
 		&i.DeliveredAt,
 		&i.CancelledAt,
 		&i.UpdatedAt,
+		&i.DispatchFrom,
 	)
 	return i, err
 }
@@ -226,7 +229,7 @@ func (q *Queries) InsertPaymentEvent(ctx context.Context, arg InsertPaymentEvent
 }
 
 const listOrders = `-- name: ListOrders :many
-SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at FROM orders
+SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from FROM orders
 WHERE ($1::uuid IS NULL OR customer_id = $1)
   AND ($2::uuid IS NULL OR restaurant_id = $2)
   AND ($3::uuid IS NULL OR rider_id = $3)
@@ -293,6 +296,7 @@ func (q *Queries) ListOrders(ctx context.Context, arg ListOrdersParams) ([]Order
 			&i.DeliveredAt,
 			&i.CancelledAt,
 			&i.UpdatedAt,
+			&i.DispatchFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -305,7 +309,7 @@ func (q *Queries) ListOrders(ctx context.Context, arg ListOrdersParams) ([]Order
 }
 
 const lockOrder = `-- name: LockOrder :one
-SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at FROM orders WHERE id = $1 FOR UPDATE
+SELECT id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from FROM orders WHERE id = $1 FOR UPDATE
 `
 
 // Takes the order's row lock. In our lock order (orders, offers, riders) this
@@ -340,6 +344,7 @@ func (q *Queries) LockOrder(ctx context.Context, id uuid.UUID) (Order, error) {
 		&i.DeliveredAt,
 		&i.CancelledAt,
 		&i.UpdatedAt,
+		&i.DispatchFrom,
 	)
 	return i, err
 }
@@ -371,7 +376,7 @@ UPDATE orders SET
     updated_at     = now()
 WHERE id = $2 AND status = $3::text
   AND ($1 <> 'ACCEPTED' OR payment_status = 'PAID')
-RETURNING id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at
+RETURNING id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from
 `
 
 type TransitionOrderParams struct {
@@ -414,6 +419,7 @@ func (q *Queries) TransitionOrder(ctx context.Context, arg TransitionOrderParams
 		&i.DeliveredAt,
 		&i.CancelledAt,
 		&i.UpdatedAt,
+		&i.DispatchFrom,
 	)
 	return i, err
 }

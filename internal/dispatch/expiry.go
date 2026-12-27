@@ -20,13 +20,15 @@ func (s *Service) startTimer(ctx context.Context, offerID uuid.UUID, at time.Tim
 	return s.rdb.ZAdd(ctx, deadlinesKey, redis.Z{Score: float64(at.UnixMilli()), Member: offerID.String()}).Err()
 }
 
-func dueBy(t time.Time) *redis.ZRangeBy {
-	return &redis.ZRangeBy{Min: "-inf", Max: strconv.FormatInt(t.UnixMilli(), 10), Count: 100}
+// due returns up to 100 members whose time has come.
+func due(ctx context.Context, rdb *redis.Client, key string) ([]string, error) {
+	return rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: key, ByScore: true, Start: "-inf",
+		Stop: strconv.FormatInt(time.Now().UnixMilli(), 10), Count: 100}).Result()
 }
 
 // tick runs every second. While nothing is due it asks only Redis, so Postgres can sleep.
 func (s *Service) tick(ctx context.Context) error {
-	ids, err := s.rdb.ZRangeByScore(ctx, deadlinesKey, dueBy(time.Now())).Result()
+	ids, err := due(ctx, s.rdb, deadlinesKey)
 	if err != nil {
 		return err
 	}

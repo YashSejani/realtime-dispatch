@@ -59,7 +59,7 @@ func (q *Queries) LatestOrder(ctx context.Context, customerID uuid.UUID) (uuid.U
 }
 
 const listActiveOrders = `-- name: ListActiveOrders :many
-SELECT o.id, o.customer_id, o.restaurant_id, o.rider_id, o.status, o.payment_status, o.items_paise, o.delivery_fee_paise, o.total_paise, o.surge_multiplier, o.items, o.drop_lat, o.drop_lng, o.idempotency_key, o.request_hash, o.delay_reason, o.dispatch_attempts, o.created_at, o.paid_at, o.accepted_at, o.ready_at, o.assigned_at, o.picked_up_at, o.delivered_at, o.cancelled_at, o.updated_at, r.id, r.name, r.lat, r.lng, r.avg_prep_secs FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+SELECT o.id, o.customer_id, o.restaurant_id, o.rider_id, o.status, o.payment_status, o.items_paise, o.delivery_fee_paise, o.total_paise, o.surge_multiplier, o.items, o.drop_lat, o.drop_lng, o.idempotency_key, o.request_hash, o.delay_reason, o.dispatch_attempts, o.created_at, o.paid_at, o.accepted_at, o.ready_at, o.assigned_at, o.picked_up_at, o.delivered_at, o.cancelled_at, o.updated_at, o.dispatch_from, r.id, r.name, r.lat, r.lng, r.avg_prep_secs FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.status NOT IN ('DELIVERED', 'CANCELLED') AND o.created_at > now() - interval '24 hours'
 ORDER BY o.created_at LIMIT 1000
 `
@@ -105,6 +105,7 @@ func (q *Queries) ListActiveOrders(ctx context.Context) ([]ListActiveOrdersRow, 
 			&i.Order.DeliveredAt,
 			&i.Order.CancelledAt,
 			&i.Order.UpdatedAt,
+			&i.Order.DispatchFrom,
 			&i.Restaurant.ID,
 			&i.Restaurant.Name,
 			&i.Restaurant.Lat,

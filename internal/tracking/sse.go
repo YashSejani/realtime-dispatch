@@ -97,7 +97,7 @@ func (h *Handler) follow(ctx context.Context, s *stream, c *client, last time.Ti
 			if !open {
 				return
 			}
-			if e.Event != "status" && e.Event != "assigned" {
+			if e.Event != "status" && e.Event != "assigned" && e.Event != "released" {
 				err = s.send(e.Event, e.Data)
 				break
 			}

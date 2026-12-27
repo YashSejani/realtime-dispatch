@@ -37,7 +37,7 @@ func (q *Queries) AnswerOffer(ctx context.Context, arg AnswerOfferParams) (int64
 const assignRider = `-- name: AssignRider :one
 UPDATE orders SET rider_id = $1::uuid, assigned_at = now(), updated_at = now(), delay_reason = NULL
 WHERE id = $2 AND rider_id IS NULL AND status = 'READY'
-RETURNING id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at
+RETURNING id, customer_id, restaurant_id, rider_id, status, payment_status, items_paise, delivery_fee_paise, total_paise, surge_multiplier, items, drop_lat, drop_lng, idempotency_key, request_hash, delay_reason, dispatch_attempts, created_at, paid_at, accepted_at, ready_at, assigned_at, picked_up_at, delivered_at, cancelled_at, updated_at, dispatch_from
 `
 
 type AssignRiderParams struct {
@@ -76,6 +76,7 @@ func (q *Queries) AssignRider(ctx context.Context, arg AssignRiderParams) (Order
 		&i.DeliveredAt,
 		&i.CancelledAt,
 		&i.UpdatedAt,
+		&i.DispatchFrom,
 	)
 	return i, err
 }
@@ -111,7 +112,7 @@ const getDispatchable = `-- name: GetDispatchable :one
 SELECT o.id, r.lat, r.lng, o.drop_lat, o.drop_lng
 FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.id = $1 AND o.status = 'READY' AND o.rider_id IS NULL
-  AND o.ready_at > now() - $2::interval
+  AND COALESCE(o.dispatch_from, o.ready_at) > now() - $2::interval
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
 `
 
@@ -193,7 +194,7 @@ const listAvailableRiders = `-- name: ListAvailableRiders :many
 SELECT id, load FROM riders
 WHERE id = ANY($1::uuid[]) AND status = 'ONLINE' AND load < capacity
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = $2 AND f.rider_id = riders.id
-                  AND f.created_at > now() - interval '3 minutes')
+                  AND (f.created_at > now() - interval '3 minutes' OR f.status = 'RELEASED'))
 `
 
 type ListAvailableRidersParams struct {
@@ -207,7 +208,7 @@ type ListAvailableRidersRow struct {
 }
 
 // Which of these riders have a free slot and were not asked about this order in the
-// last 3 minutes. Only a filter: ReserveSlot checks the capacity again.
+// last 3 minutes. A rider the order was taken from is never asked again. Only a filter: ReserveSlot checks the capacity again.
 func (q *Queries) ListAvailableRiders(ctx context.Context, arg ListAvailableRidersParams) ([]ListAvailableRidersRow, error) {
 	rows, err := q.db.Query(ctx, listAvailableRiders, arg.Ids, arg.OrderID)
 	if err != nil {
@@ -231,7 +232,7 @@ func (q *Queries) ListAvailableRiders(ctx context.Context, arg ListAvailableRide
 const listForgottenOrders = `-- name: ListForgottenOrders :many
 SELECT o.id FROM orders o
 WHERE o.status = 'READY' AND o.rider_id IS NULL
-  AND o.ready_at < now() - interval '10 seconds' AND o.ready_at > now() - $1::interval
+  AND o.ready_at < now() - interval '10 seconds' AND COALESCE(o.dispatch_from, o.ready_at) > now() - $1::interval
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
 ORDER BY o.ready_at LIMIT 500
 `
@@ -400,7 +401,7 @@ func (q *Queries) ListUpcomingPickups(ctx context.Context, riderIds []uuid.UUID)
 
 const listWaitingOrderPlaces = `-- name: ListWaitingOrderPlaces :many
 SELECT r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
-WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes'
+WHERE o.status = 'READY' AND o.rider_id IS NULL AND COALESCE(o.dispatch_from, o.ready_at) > now() - interval '15 minutes'
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
 `
 

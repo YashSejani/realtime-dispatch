@@ -6,16 +6,16 @@
 SELECT o.id, r.lat, r.lng, o.drop_lat, o.drop_lng
 FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.id = @id AND o.status = 'READY' AND o.rider_id IS NULL
-  AND o.ready_at > now() - @max_wait::interval
+  AND COALESCE(o.dispatch_from, o.ready_at) > now() - @max_wait::interval
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING');
 
 -- name: ListAvailableRiders :many
 -- Which of these riders have a free slot and were not asked about this order in the
--- last 3 minutes. Only a filter: ReserveSlot checks the capacity again.
+-- last 3 minutes. A rider the order was taken from is never asked again. Only a filter: ReserveSlot checks the capacity again.
 SELECT id, load FROM riders
 WHERE id = ANY(@ids::uuid[]) AND status = 'ONLINE' AND load < capacity
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = @order_id AND f.rider_id = riders.id
-                  AND f.created_at > now() - interval '3 minutes');
+                  AND (f.created_at > now() - interval '3 minutes' OR f.status = 'RELEASED'));
 
 -- name: LockUnassigned :one
 -- Locks the order and checks it still needs a rider. A cancel that got the lock
@@ -84,7 +84,7 @@ SELECT id, expires_at FROM offers WHERE status = 'PENDING';
 -- for each; the caller checks that. The 10 seconds leave new orders alone.
 SELECT o.id FROM orders o
 WHERE o.status = 'READY' AND o.rider_id IS NULL
-  AND o.ready_at < now() - interval '10 seconds' AND o.ready_at > now() - @max_wait::interval
+  AND o.ready_at < now() - interval '10 seconds' AND COALESCE(o.dispatch_from, o.ready_at) > now() - @max_wait::interval
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
 ORDER BY o.ready_at LIMIT 500;
 
@@ -98,7 +98,7 @@ WHERE o.rider_id = ANY(@rider_ids::uuid[]) AND o.status = 'READY';
 -- name: ListWaitingOrderPlaces :many
 -- An order that is being offered already holds a rider's slot, so it isn't short of one.
 SELECT r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
-WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes'
+WHERE o.status = 'READY' AND o.rider_id IS NULL AND COALESCE(o.dispatch_from, o.ready_at) > now() - interval '15 minutes'
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING');
 
 -- name: ListFreeRiders :many

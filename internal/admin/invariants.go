@@ -4,13 +4,17 @@ package admin
 import (
 	"net/http"
 
+	"github.com/YashSejani/realtime-dispatch/internal/auth"
 	"github.com/YashSejani/realtime-dispatch/internal/httpx"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
 )
 
-type Handler struct{ store *store.Store }
+type Handler struct {
+	store *store.Store
+	auth  *auth.Service
+}
 
-func NewHandler(s *store.Store) *Handler { return &Handler{store: s} }
+func NewHandler(s *store.Store, a *auth.Service) *Handler { return &Handler{store: s, auth: a} }
 
 type invariants struct {
 	OK         bool             `json:"ok"`

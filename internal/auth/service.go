@@ -57,26 +57,43 @@ func (s *Service) SeedAdmin(ctx context.Context, email, password string) error {
 }
 
 func (s *Service) register(ctx context.Context, req registerRequest) (session, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	// Always a customer: nobody can sign up as a rider, a restaurant or an admin.
+	a, err := s.CreateAccount(ctx, Customer, req.Email, req.Password, func(ctx context.Context, q *db.Queries, id uuid.UUID) error {
+		return q.CreateCustomer(ctx, db.CreateCustomerParams{ID: id, Name: req.Name, Lat: *req.Lat, Lng: *req.Lng})
+	})
+	return session{Token: a.Token, Role: Customer, ID: a.ID}, err
+}
+
+type Account struct {
+	ID    uuid.UUID
+	Email string
+	Token string
+}
+
+// CreateAccount saves a login and its profile (customer, restaurant or rider) together.
+func (s *Service) CreateAccount(ctx context.Context, role Role, rawEmail, password string,
+	profile func(context.Context, *db.Queries, uuid.UUID) error) (Account, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
-		return session{}, err
+		return Account{}, err
 	}
-	id, email, h := uuid.New(), normalizeEmail(req.Email), string(hash)
+	id, email, h := uuid.New(), normalizeEmail(rawEmail), string(hash)
 	err = s.store.WithTx(ctx, func(q *db.Queries) error {
-		if err := q.CreateUser(ctx, db.CreateUserParams{ID: id, Email: &email, PasswordHash: &h, Role: string(Customer)}); err != nil {
+		if err := q.CreateUser(ctx, db.CreateUserParams{ID: id, Email: &email, PasswordHash: &h, Role: string(role)}); err != nil {
 			return err
 		}
-		return q.CreateCustomer(ctx, db.CreateCustomerParams{ID: id, Name: req.Name, Lat: *req.Lat, Lng: *req.Lng})
+		return profile(ctx, q, id)
 	})
 	// The unique index decides, not a SELECT first: two sign-ups with the same
 	// email at the same moment would both pass a SELECT.
 	if store.IsUniqueViolation(err) {
-		return session{}, apierr.ErrEmailTaken
+		return Account{}, apierr.ErrEmailTaken
 	}
 	if err != nil {
-		return session{}, err
+		return Account{}, err
 	}
-	return s.newSession(id, Customer)
+	token, err := s.tokens.Issue(id, role)
+	return Account{ID: id, Email: email, Token: token}, err
 }
 
 func (s *Service) login(ctx context.Context, req loginRequest) (session, error) {

@@ -34,6 +34,11 @@ type statusData struct {
 	At      time.Time `json:"at"`
 }
 
+type releasedData struct {
+	OrderID uuid.UUID `json:"order_id"`
+	At      time.Time `json:"at"`
+}
+
 type assignedData struct {
 	OrderID uuid.UUID `json:"order_id"`
 	RiderID uuid.UUID `json:"rider_id"`
@@ -94,6 +99,11 @@ func (p *Publisher) Status(ctx context.Context, orderID uuid.UUID, status string
 // Assigned announces that a rider took the order. The same rules as for Status apply.
 func (p *Publisher) Assigned(ctx context.Context, orderID, riderID uuid.UUID, at time.Time) {
 	p.publish(ctx, orderID, Message{Event: "assigned", Data: assignedData{OrderID: orderID, RiderID: riderID, At: at}})
+}
+
+// Released announces that the order lost its rider and a new one is being looked for.
+func (p *Publisher) Released(ctx context.Context, orderID uuid.UUID, at time.Time) {
+	p.publish(ctx, orderID, Message{Event: "released", Data: releasedData{OrderID: orderID, At: at}})
 }
 
 func (p *Publisher) publish(ctx context.Context, orderID uuid.UUID, m Message) {
