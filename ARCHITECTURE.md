@@ -277,7 +277,7 @@ Redis can be wiped without losing correctness: every Redis structure can be rebu
 | 403 | `FORBIDDEN` |
 | 404 | `NOT_FOUND` (also for another user's order, so ids can't be probed) |
 | 405 | `METHOD_NOT_ALLOWED` |
-| 409 | `INVALID_TRANSITION`, `PAYMENT_PENDING`, `ALREADY_ASSIGNED`, `OFFER_NOT_PENDING`, `EMAIL_TAKEN` |
+| 409 | `INVALID_TRANSITION`, `PAYMENT_PENDING`, `ALREADY_ASSIGNED`, `OFFER_NOT_PENDING`, `EMAIL_TAKEN`, `DUPLICATE_EVENT` |
 | 410 | `OFFER_EXPIRED` |
 | 413 | `BODY_TOO_LARGE` |
 | 422 | `IDEMPOTENCY_KEY_REUSED` (same key, different body), `AMOUNT_MISMATCH` |
@@ -588,7 +588,7 @@ A rider is only assigned once the food is ready, so riding and cooking never ove
    INSERT INTO payment_events (event_id, order_id, type, amount_paise, outcome) VALUES (...)
    ON CONFLICT (event_id) DO NOTHING RETURNING event_id;
    ```
-   - No row returned → this event id was already processed → `200 {"received": true, "duplicate": true}` and **no side effects**.
+   - No row returned → this event id was already processed → `409 DUPLICATE_EVENT` and **no side effects**.
    - Otherwise apply `payment.succeeded`:
      - `amount` is in rupees, the same unit as the order's `total`; compare `round(amount × 100) == total_paise`. Mismatch → outcome `AMOUNT_MISMATCH`, order unchanged (stays `PENDING`, so a correct event can still pay it), `422 AMOUNT_MISMATCH`.
      - Order `CANCELLED` → outcome `ORDER_CANCELLED`, `payment_status = REFUND_PENDING`, `200`.
@@ -601,11 +601,11 @@ A rider is only assigned once the food is ready, so riding and cooking never ove
 |---|---|
 | forged body or wrong secret | HMAC mismatch → 401 `INVALID_SIGNATURE` |
 | captured request replayed after 5 min | timestamp outside tolerance → 401 `STALE_SIGNATURE` |
-| captured request replayed within 5 min (same event id) | event id already in `payment_events` → 200 `duplicate: true`, **nothing changes** |
+| captured request replayed within 5 min (same event id) | event id already in `payment_events` → 409 `DUPLICATE_EVENT`, **nothing changes** |
 | same event re-signed with a new `t` | needs the secret, which the attacker doesn't have |
 | tampered amount | signature covers the raw body → 401 |
 
-**Why a duplicate gets 200 and not 4xx:** this is what Stripe and the Standard Webhooks spec do. A webhook provider retries every non-2xx response, so answering a duplicate with an error would make a real provider retry forever. The replay is still *rejected* in the sense that matters: it is not processed again. The response body says `"duplicate": true`, and the test suite checks that the order's `payment_status`, status and `order_events` are unchanged after a replay.
+**Why a duplicate gets 409:** the problem statement asks for replayed webhooks to be rejected, and an error makes a replay visible to whoever sends it. The other common practice (Stripe, Standard Webhooks) is a 200 without effect, because a provider retries every non-2xx answer: if our first answer gets lost, its retry sees a 409 and may be repeated until the provider gives up. That costs some traffic but can never pay twice, because the event id is saved in the same transaction as the payment. For a real provider I'd switch to 200; it's one line.
 
 `WEBHOOK_SECRET=whsec_aiopen_r2_test` in the deployment environment (it's a published test secret from the brief, so it's also fine in `.env.example`).
 
@@ -778,7 +778,7 @@ flowchart LR
 | Redis Streams queue | Kafka / RabbitMQ / SQS | Already have Redis; consumer groups + PEL + `XAUTOCLAIM` give at-least-once delivery. Handlers are idempotent, so at-least-once is fine |
 | Reconciler | Transactional outbox | Fewer moving parts; worst case is a 10 s dispatch delay after a crash |
 | Auto-accept on payment | Restaurant accepts after payment | Removes a manual step and makes "only accept after payment" impossible to get wrong; a restaurant can still cancel an ACCEPTED order |
-| Duplicate webhook → 200, no effect | 409 on duplicate | Industry practice (Stripe, Standard Webhooks): a 4xx would make a real provider retry forever |
+| Duplicate webhook → 409, no effect | 200 without effect | The brief asks for replays to be rejected. A real provider would expect 200 and may retry a 409; harmless, because nothing is applied twice (§9) |
 | Idempotency key stored on `orders` | Separate keys table with TTL | One table, one unique index, no cleanup race |
 | SSE | WebSocket | Traffic is one-way; plain HTTP, auto-reconnect, `Last-Event-ID`, works through proxies |
 | Single binary | Microservices | Solo build on one free instance; package boundaries keep the split cheap later |
@@ -832,3 +832,4 @@ flowchart LR
 | 37 | One fixed AI model would stop answering once its free limit is used up (20 to 500 requests a day) | A chain of models with automatic switching (§10; my idea in Phase 7) |
 | 38 | Comparing only the status left room for invented minutes, riders and refunds | The check covers every number, rider and refund claim (§10; found in Phase 7) |
 | 39 | Reassigning an order that had been ready for over 15 minutes would have been given up at once, and the same rider could be asked again | `dispatch_from` restarts the search; released riders are excluded (§7; found in Phase 9) |
+| 40 | A replayed webhook was answered with 200 (industry practice), but the brief says "replayed webhooks rejected" | `409 DUPLICATE_EVENT` (§9; decided before submitting) |

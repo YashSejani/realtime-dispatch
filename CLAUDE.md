@@ -14,7 +14,7 @@ Read `ARCHITECTURE.md` before any change. It is the spec. If code and spec disag
 - Every error response uses `internal/httpx/apierr` → `{"error":{"code","message","details","request_id"}}`.
 - Money is integer paise internally; `total` in JSON is rupees; webhook `data.amount` is rupees too.
 - Payment auto-accepts: a verified `payment.succeeded` moves `PLACED → ACCEPTED` (actor `system`) in the same tx that sets `PAID`. Same-state status requests return 200 with no writes.
-- A duplicate webhook event id returns `200 {"received":true,"duplicate":true}` with no side effects (Stripe / Standard Webhooks practice). Stale timestamp or bad HMAC → 401.
+- A duplicate webhook event id returns `409 DUPLICATE_EVENT` with no side effects (the brief: "replayed webhooks rejected"). Stale timestamp or bad HMAC → 401.
 
 ## Concurrency rules
 - Lock order in every multi-table tx: **orders → offers → riders**. A tx that starts from an offer reads its `order_id` unlocked, then `SELECT … FROM orders … FOR UPDATE`, then touches the offer.

@@ -130,18 +130,18 @@ The long waits come from riders who ignore an offer on purpose: each one costs a
 
 ## AI usage log
 
-Claude Code wrote the code and the documents, phase by phase. I set the direction, made the decisions below and started each phase.
+I worked as the product owner and Claude Code as the developer: it wrote the code and the documents, I set the direction and made the decisions below. Two rules of mine shaped the whole project:
+
+- **Working software after every phase.** I replaced the day-by-day plan with ten phases, each one tested and live before the next began, so I could have submitted at any point.
+- **No code I can't explain.** After each phase I had it explained in plain language, including its mistakes, before I started the next one.
 
 | Phase | What AI did | What I decided or changed |
 |---|---|---|
-| Design | Claude reviewed my first architecture and found 21 problems (listed in ARCHITECTURE.md §16) | Chose auto-accept on payment, the industry-standard webhook replay handling, and a phase-based plan |
-| 1 | Claude Code wrote the skeleton, schema, auth, eval hook, tests and deploy files | Chose the hosting (Render, Neon, Render Key Value) and set up the accounts, keys and deployment |
-| 2 | Claude Code wrote orders, the state machine, idempotency, the payment webhook and race tests | Payment accepts the order automatically; a repeated webhook gets `200` and changes nothing, as payment providers expect |
-| 3 | Claude Code wrote rider locations, offline detection and the Redis rebuild on boot, and corrected three gaps in the design (ARCHITECTURE.md §16, 22–24) | Kept the proposed design |
-| 4 | Claude Code wrote the queue, workers, offers, expiry, repair loop and race tests, and corrected more gaps in the design (§16, 25–31) | Kept the proposed design |
-| 5 | Claude Code wrote the simulator, the safety report and the GitHub Actions workflow | Kept the proposed design |
-| 6 | Claude Code wrote the arrival time maths, the event hub and the tracking stream | Noticed in the uptime monitor that its checks were failing; that showed the redirect on `/` was keeping the app from staying awake |
-| 7 | Claude Code wrote the delay rules, the AI support with tools, the answer check and the model chain | Chose a free AI tier and looked up the limits of its models. My idea: queue several models, so the next one takes over when a limit is reached |
-| 8 | Claude Code wrote rate limiting, batching and surge | Kept the proposed design |
-| 9 | Claude Code wrote admin onboarding, reassign, the seed command and the demo page | Kept the proposed design |
-| 10 | Claude Code checked everything against the brief: a contract test written from its text, a fresh clone, the secret scan and the live load test | Supplied the official checklist |
+| Design | Reviewed my first architecture and found 21 problems ([ARCHITECTURE.md](ARCHITECTURE.md) §16) | Wrote the first architecture and had it checked for bugs before any code existed. Asked for a complete system, not a prototype. Payment accepts an order automatically, so an unpaid order can never move on |
+| 1 Foundation | Skeleton, schema, auth, eval hook, tests, deploy files | Set up Render, Neon, Redis, Gemini and the uptime monitor. Had `.env` prepared with placeholders and filled in the real keys myself |
+| 2 Orders, payments | State machine, idempotency, signed webhook, race tests | Asked how large companies handle repeated webhooks and first chose their way, `200` without effect. Before submitting I weighed it against the brief, which says "rejected", and changed it to `409` |
+| 3–5 Locations, dispatch, simulator | Rider map, queue and offers, repair loop, 300-order simulator, CI; found and fixed more design gaps (§16, 22–32) | Had every gap explained before moving on. They are the reason for rules like "stop searching after 15 minutes" |
+| 6 Tracking | Arrival times, event hub, live stream | Spotted failing checks in the uptime monitor. That exposed a real problem: the redirect on `/` counted as an error, and the app was falling asleep |
+| 7 AI support | Tools, answer check, delay rules | Looked up the free limits of every Gemini model and had the idea to **queue several models**, so the next one takes over when a limit is reached. It took over for real the same day |
+| 8–9 Bonuses, admin, demo | Rate limiting, batching, surge, admin tools, map page | Chose to build the optional admin tools and the live map instead of submitting early |
+| 10 Final checks | Contract test written from the brief's text, fresh-clone test, secret scan, live load test | Checked the result against the official list, which led to the webhook change above |
