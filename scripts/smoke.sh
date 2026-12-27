@@ -39,6 +39,8 @@ call GET /docs;         check "docs page" 200
 call GET /openapi.yaml; check "openapi document" 200
 call GET /api/nope;     check "unknown path uses the error format" 404 "$ERR"
 
+call GET /demo; check "demo page" 200
+
 echo "== eval actors"
 call POST /api/eval/actors "{\"riders\":2,\"restaurants\":1,\"customers\":1,\"near\":$NEAR,\"rider_capacity\":2}"
 check "exact response shape" 201 '
