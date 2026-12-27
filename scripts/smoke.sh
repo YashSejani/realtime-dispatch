@@ -136,6 +136,8 @@ FIRST_ID=$ASKED_ID; FIRST=$ASKED; FIRST_OFFER=$OFFER; SECOND_ID=$OTHER_ID; SECON
 # A second order, whose offer is ignored until it expires.
 call POST /api/orders "$NEW_ORDER" "$CUSTOMER" "Idempotency-Key: $KEY-2"; ORDER2=$(jq -r '.id // empty' <<<"$BODY")
 pay "evt-$KEY-2" "$ORDER2" 271
+# Follow it live until the end, about 35 seconds: longer than the server's normal time limits.
+STREAM=$(mktemp); curl -sN -m 100 -H "Authorization: Bearer $CUSTOMER" "$BASE/api/orders/$ORDER2/track" >"$STREAM" & STREAM_PID=$!
 call POST "/api/orders/$ORDER2/status" '{"status":"READY"}' "$KITCHEN"
 find_offer "$ORDER2"; IGNORED_AT=$(date +%s); IGNORED=$OFFER; SLOW_ID=$ASKED_ID; SLOW=$ASKED
 
@@ -153,8 +155,21 @@ find_offer "$ORDER2"; [ -n "$OFFER" ] && [ "$ASKED_ID" != "$SLOW_ID" ] && NEXT=t
 check "the next rider is asked" 200 "$NEXT"
 call POST "/api/riders/$ASKED_ID/offers/$OFFER/accept" "" "$ASKED"; check "and accepts" 200 ".rider_id == \"$ASKED_ID\""
 # Finish it, so nothing is left behind.
+call POST "/api/riders/$ASKED_ID/location" "$NEAR" "$ASKED"
 call POST "/api/orders/$ORDER2/status" '{"status":"PICKED_UP"}' "$ASKED"
+call GET "/api/orders/$ORDER2" "" "$CUSTOMER"; check "order shows an arrival time" 200 '.eta_seconds >= 0'
 call POST "/api/orders/$ORDER2/status" '{"status":"DELIVERED"}' "$ASKED"; check "second order delivered" 200 '.status == "DELIVERED"'
+
+echo "== live tracking"
+wait "$STREAM_PID"; check "stream ended by itself after DELIVERED" 200 "$([ $? = 0 ] && echo true || echo false)"
+SEEN=$(sed -n 's/^event: //p' "$STREAM" | sort -u | tr '\n' ' ')
+for e in snapshot status assigned location eta; do
+  check "stream sent: $e" 200 "$([[ " $SEEN" == *" $e "* ]] && echo true || echo false)"
+done
+check "heartbeat kept it open" 200 "$(grep -q '^: heartbeat' "$STREAM" && echo true || echo false)"
+check "last status is DELIVERED" 200 "$(grep -A1 '^event: status' "$STREAM" | tail -1 | grep -q '"DELIVERED"' && echo true || echo false)"
+rm -f "$STREAM"
+call GET "/api/orders/$ORDER2/track" "" "$RIDER"; check "tracking is for the customer" 403 '.error.code == "FORBIDDEN"'
 
 echo "== safety"
 call GET /api/admin/invariants "" "$CUSTOMER"; check "safety report is for admins" 403 '.error.code == "FORBIDDEN"'
