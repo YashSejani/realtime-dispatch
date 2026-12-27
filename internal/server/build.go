@@ -18,10 +18,12 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/events"
 	"github.com/YashSejani/realtime-dispatch/internal/orders"
 	"github.com/YashSejani/realtime-dispatch/internal/payments"
+	"github.com/YashSejani/realtime-dispatch/internal/ratelimit"
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
 	"github.com/YashSejani/realtime-dispatch/internal/support"
+	"github.com/YashSejani/realtime-dispatch/internal/surge"
 	"github.com/YashSejani/realtime-dispatch/internal/tracking"
 )
 
@@ -56,8 +58,9 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 	tokens := auth.NewTokens(cfg.JWTSecret)
 	publisher := events.NewPublisher(rdb)
 	riderSvc := riders.NewService(st, rdb)
+	surgeSvc := surge.NewService(st, rdb, riderSvc, publisher)
 	queue := dispatch.NewQueue(rdb)
-	dispatchSvc := dispatch.NewService(st, rdb, queue, riderSvc, publisher, cfg.DispatchWorkers)
+	dispatchSvc := dispatch.NewService(st, rdb, queue, riderSvc, publisher, surgeSvc, cfg.DispatchWorkers)
 	authSvc, err := auth.NewService(st, tokens)
 	if err == nil {
 		err = prepare(bootCtx, cfg, st, rdb, authSvc)
@@ -70,7 +73,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		return nil, nil, err
 	}
 
-	orderSvc := orders.NewService(st, publisher, riderSvc, queue)
+	orderSvc := orders.NewService(st, publisher, riderSvc, queue, surgeSvc)
 	hub := tracking.NewHub(rdb)
 	var models []support.Model
 	if cfg.LLMKey != "" {
@@ -88,11 +91,15 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		Dispatch:    dispatchSvc,
 		Webhook:     payments.NewWebhook(st, publisher, cfg.WebhookSecret),
 		Admin:       admin.NewHandler(st),
+		Surge:       surgeSvc,
 		Support:     support.NewService(st, orderSvc, support.NewChain(models...)),
 		Checks: map[string]func(context.Context) error{
 			"postgres": st.Pool.Ping,
 			"redis":    func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
 		},
+	}
+	if cfg.RateLimit {
+		deps.Limiter = ratelimit.New(rdb)
 	}
 	if cfg.EvalEnabled {
 		deps.Eval = eval.NewHandler(st, tokens, riderSvc)
@@ -101,6 +108,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 	loops.Go(func() { dispatchSvc.Run(loopCtx) })
 	loops.Go(func() { hub.Run(loopCtx) })
 	loops.Go(func() { orderSvc.RunDelays(loopCtx) })
+	loops.Go(func() { surgeSvc.Run(loopCtx) })
 	return NewRouter(deps), cleanup, nil
 }
 

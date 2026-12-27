@@ -3,7 +3,7 @@
 -- name: GetDispatchable :one
 -- An order that still needs a rider: READY, unassigned and nobody being asked now.
 -- After max_wait we stop looking: the food is cold, and it's up to ops.
-SELECT o.id, r.lat, r.lng
+SELECT o.id, r.lat, r.lng, o.drop_lat, o.drop_lng
 FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.id = @id AND o.status = 'READY' AND o.rider_id IS NULL
   AND o.ready_at > now() - @max_wait::interval
@@ -12,7 +12,7 @@ WHERE o.id = @id AND o.status = 'READY' AND o.rider_id IS NULL
 -- name: ListAvailableRiders :many
 -- Which of these riders have a free slot and were not asked about this order in the
 -- last 3 minutes. Only a filter: ReserveSlot checks the capacity again.
-SELECT id FROM riders
+SELECT id, load FROM riders
 WHERE id = ANY(@ids::uuid[]) AND status = 'ONLINE' AND load < capacity
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = @order_id AND f.rider_id = riders.id
                   AND f.created_at > now() - interval '3 minutes');
@@ -42,7 +42,7 @@ RETURNING expires_at;
 -- name: MarkNoRider :one
 UPDATE orders SET dispatch_attempts = dispatch_attempts + 1, delay_reason = 'NO_RIDER_AVAILABLE'
 WHERE id = $1 AND status = 'READY' AND rider_id IS NULL
-RETURNING dispatch_attempts;
+RETURNING dispatch_attempts, ready_at;
 
 -- name: GetOffer :one
 SELECT id, order_id, rider_id, status, (expires_at <= now())::boolean AS overdue FROM offers WHERE id = $1;
@@ -87,3 +87,17 @@ WHERE o.status = 'READY' AND o.rider_id IS NULL
   AND o.ready_at < now() - interval '10 seconds' AND o.ready_at > now() - @max_wait::interval
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
 ORDER BY o.ready_at LIMIT 500;
+
+-- name: ListUpcomingPickups :many
+-- What these riders are about to collect. Orders they already picked up don't count:
+-- those riders have left the restaurant.
+SELECT o.rider_id::uuid AS rider_id, r.lat, r.lng, o.drop_lat, o.drop_lng
+FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+WHERE o.rider_id = ANY(@rider_ids::uuid[]) AND o.status = 'READY';
+
+-- name: ListWaitingOrderPlaces :many
+SELECT r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes';
+
+-- name: ListFreeRiders :many
+SELECT id FROM riders WHERE status = 'ONLINE' AND load < capacity;

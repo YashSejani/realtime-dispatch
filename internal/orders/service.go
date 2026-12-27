@@ -13,6 +13,7 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
 	"github.com/YashSejani/realtime-dispatch/internal/store/db"
+	"github.com/YashSejani/realtime-dispatch/internal/surge"
 )
 
 // Dispatcher finds a rider for a READY order, in the background.
@@ -25,10 +26,11 @@ type Service struct {
 	events     *events.Publisher
 	riders     *riders.Service
 	dispatcher Dispatcher
+	surge      *surge.Service
 }
 
-func NewService(s *store.Store, e *events.Publisher, rs *riders.Service, d Dispatcher) *Service {
-	return &Service{store: s, events: e, riders: rs, dispatcher: d}
+func NewService(s *store.Store, e *events.Publisher, rs *riders.Service, d Dispatcher, sg *surge.Service) *Service {
+	return &Service{store: s, events: e, riders: rs, dispatcher: d, surge: sg}
 }
 
 // canSee: the customer who ordered, the restaurant cooking it, the rider carrying

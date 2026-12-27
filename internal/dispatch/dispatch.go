@@ -6,9 +6,11 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,9 +19,12 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/YashSejani/realtime-dispatch/internal/events"
+	"github.com/YashSejani/realtime-dispatch/internal/geo"
+	"github.com/YashSejani/realtime-dispatch/internal/orders"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
 	"github.com/YashSejani/realtime-dispatch/internal/store/db"
+	"github.com/YashSejani/realtime-dispatch/internal/surge"
 )
 
 // giveUpAfter is how long we look for a rider. After that the order stays READY with
@@ -38,10 +43,11 @@ type Service struct {
 	riders  *riders.Service
 	events  *events.Publisher
 	workers int
+	surge   *surge.Service
 }
 
-func NewService(s *store.Store, rdb *redis.Client, q *Queue, rs *riders.Service, e *events.Publisher, workers int) *Service {
-	return &Service{store: s, rdb: rdb, queue: q, riders: rs, events: e, workers: max(1, workers)}
+func NewService(s *store.Store, rdb *redis.Client, q *Queue, rs *riders.Service, e *events.Publisher, sg *surge.Service, workers int) *Service {
+	return &Service{store: s, rdb: rdb, queue: q, riders: rs, events: e, surge: sg, workers: max(1, workers)}
 }
 
 // Dispatch offers the order to the nearest free rider, or schedules another try.
@@ -55,8 +61,13 @@ func (s *Service) Dispatch(ctx context.Context, orderID uuid.UUID) error {
 		return err
 	}
 
+	trip := geo.Trip{Pickup: geo.Point{Lat: order.Lat, Lng: order.Lng}, Drop: geo.Point{Lat: order.DropLat, Lng: order.DropLng}}
+	steps := radiusStepsKm
+	if s.surge.At(ctx, order.Lat, order.Lng) > 1 {
+		steps = steps[1:] // everyone close is busy, so look further right away
+	}
 	tried := 0
-	for _, km := range radiusStepsKm {
+	for _, km := range steps {
 		near, err := s.riders.Nearby(ctx, order.Lat, order.Lng, km)
 		if err != nil {
 			return err
@@ -65,19 +76,19 @@ func (s *Service) Dispatch(ctx context.Context, orderID uuid.UUID) error {
 			continue // the wider circle has nobody new
 		}
 		tried = len(near)
-		if done, err := s.offerToNearest(ctx, orderID, near); done || err != nil {
+		if done, err := s.offerToBest(ctx, orderID, trip, near); done || err != nil {
 			return err
 		}
 	}
 
-	attempts, err := s.store.MarkNoRider(ctx, orderID)
+	missed, err := s.store.MarkNoRider(ctx, orderID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.queue.delay(ctx, orderID, backoff(attempts))
+	return s.queue.delay(ctx, orderID, *missed.ReadyAt, backoff(missed.DispatchAttempts))
 }
 
 // backoff waits 5 seconds after the first try and 10 after every other. Waiting longer
@@ -90,22 +101,59 @@ func backoff(attempts int32) time.Duration {
 	return 10 * time.Second
 }
 
-// offerToNearest goes through the riders, nearest first, until one has a free slot.
-// done is true if the order needs no more work.
-func (s *Service) offerToNearest(ctx context.Context, orderID uuid.UUID, near []uuid.UUID) (done bool, err error) {
-	ids, err := s.store.ListAvailableRiders(ctx, db.ListAvailableRidersParams{Ids: near, OrderID: orderID})
+// batchingBonusKm is how much further away a rider may be if they can take this order
+// along with one they are about to collect.
+const batchingBonusKm = 1.5
+
+type scored struct {
+	riderID uuid.UUID
+	score   float64 // in km; lower is better
+	batched bool
+}
+
+// rank sorts the free riders: by distance, but riders on the same route come earlier.
+// near must be sorted by distance; equal scores keep that order.
+func rank(trip geo.Trip, near []riders.Candidate, free map[uuid.UUID]bool, pickups map[uuid.UUID][]geo.Trip) []scored {
+	var out []scored
+	for _, c := range near {
+		if !free[c.ID] {
+			continue
+		}
+		r := scored{riderID: c.ID, score: c.Km}
+		if slices.ContainsFunc(pickups[c.ID], func(other geo.Trip) bool { return geo.SameRoute(trip, other) }) {
+			r.batched, r.score = true, r.score-batchingBonusKm
+		}
+		out = append(out, r)
+	}
+	slices.SortStableFunc(out, func(a, b scored) int { return cmp.Compare(a.score, b.score) })
+	return out
+}
+
+// offerToBest goes through the free riders, best first, until one has a slot. done is
+// true if the order needs no more work.
+func (s *Service) offerToBest(ctx context.Context, orderID uuid.UUID, trip geo.Trip, near []riders.Candidate) (done bool, err error) {
+	ids := make([]uuid.UUID, len(near))
+	for i, c := range near {
+		ids[i] = c.ID
+	}
+	rows, err := s.store.ListAvailableRiders(ctx, db.ListAvailableRidersParams{Ids: ids, OrderID: orderID})
 	if err != nil {
 		return false, err
 	}
-	available := make(map[uuid.UUID]bool, len(ids))
-	for _, id := range ids {
-		available[id] = true
-	}
-	for _, riderID := range near { // near is sorted by distance, the query result isn't
-		if !available[riderID] {
-			continue
+	free := make(map[uuid.UUID]bool, len(rows))
+	var busy []uuid.UUID // with an order, but room for another
+	for _, r := range rows {
+		free[r.ID] = true
+		if r.Load > 0 {
+			busy = append(busy, r.ID)
 		}
-		err := s.offer(ctx, orderID, riderID)
+	}
+	pickups, err := s.upcomingPickups(ctx, busy)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rank(trip, near, free, pickups) {
+		err := s.offer(ctx, orderID, r.riderID, r.batched)
 		if errors.Is(err, errRiderFull) {
 			continue // another order took the slot a moment ago
 		}
@@ -117,13 +165,25 @@ func (s *Service) offerToNearest(ctx context.Context, orderID uuid.UUID, near []
 	return false, nil
 }
 
+func (s *Service) upcomingPickups(ctx context.Context, riderIDs []uuid.UUID) (map[uuid.UUID][]geo.Trip, error) {
+	if len(riderIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.store.ListUpcomingPickups(ctx, riderIDs)
+	out := map[uuid.UUID][]geo.Trip{}
+	for _, r := range rows {
+		out[r.RiderID] = append(out[r.RiderID], geo.Trip{Pickup: geo.Point{Lat: r.Lat, Lng: r.Lng}, Drop: geo.Point{Lat: r.DropLat, Lng: r.DropLng}})
+	}
+	return out, err
+}
+
 var (
 	errRiderFull  = errors.New("rider has no free slot")
 	errOrderTaken = errors.New("order no longer needs a rider")
 )
 
 // offer reserves one of the rider's slots and creates the offer, both or neither.
-func (s *Service) offer(ctx context.Context, orderID, riderID uuid.UUID) error {
+func (s *Service) offer(ctx context.Context, orderID, riderID uuid.UUID, batched bool) error {
 	offerID := uuid.New()
 	var expiresAt time.Time
 	err := s.store.WithTx(ctx, func(q *db.Queries) error {
@@ -143,7 +203,10 @@ func (s *Service) offer(ctx context.Context, orderID, riderID uuid.UUID) error {
 		if store.IsUniqueViolation(err) {
 			return errOrderTaken // another worker was faster; the rollback returns the slot
 		}
-		return err
+		if err != nil || !batched {
+			return err
+		}
+		return orders.RecordEvent(ctx, q, orderID, "BATCH_OFFERED", orders.System, map[string]any{"offer_id": offerID, "rider_id": riderID})
 	})
 	if err != nil {
 		return err

@@ -22,12 +22,13 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/support"
+	"github.com/YashSejani/realtime-dispatch/internal/surge"
 	"github.com/YashSejani/realtime-dispatch/internal/tracking"
 )
 
 func testDeps() Deps {
 	return Deps{Tokens: auth.NewTokens("test-secret-that-is-32-chars-long"), Auth: &auth.Service{}, Eval: &eval.Handler{},
-		Orders: &orders.Service{}, Restaurants: &restaurants.Handler{}, Riders: &riders.Service{}, Dispatch: &dispatch.Service{}, Webhook: &payments.Webhook{}, Admin: &admin.Handler{}, Support: &support.Service{}, Tracking: &tracking.Handler{}}
+		Orders: &orders.Service{}, Restaurants: &restaurants.Handler{}, Riders: &riders.Service{}, Dispatch: &dispatch.Service{}, Webhook: &payments.Webhook{}, Admin: &admin.Handler{}, Support: &support.Service{}, Surge: &surge.Service{}, Tracking: &tracking.Handler{}}
 }
 
 func do(h http.Handler, method, path string) *httptest.ResponseRecorder {

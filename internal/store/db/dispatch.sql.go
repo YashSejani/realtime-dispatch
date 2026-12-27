@@ -108,7 +108,7 @@ func (q *Queries) ExpireOffer(ctx context.Context, id uuid.UUID) (uuid.UUID, err
 
 const getDispatchable = `-- name: GetDispatchable :one
 
-SELECT o.id, r.lat, r.lng
+SELECT o.id, r.lat, r.lng, o.drop_lat, o.drop_lng
 FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
 WHERE o.id = $1 AND o.status = 'READY' AND o.rider_id IS NULL
   AND o.ready_at > now() - $2::interval
@@ -121,9 +121,11 @@ type GetDispatchableParams struct {
 }
 
 type GetDispatchableRow struct {
-	ID  uuid.UUID
-	Lat float64
-	Lng float64
+	ID      uuid.UUID
+	Lat     float64
+	Lng     float64
+	DropLat float64
+	DropLng float64
 }
 
 // Lock order in every transaction here: orders, then offers, then riders.
@@ -132,7 +134,13 @@ type GetDispatchableRow struct {
 func (q *Queries) GetDispatchable(ctx context.Context, arg GetDispatchableParams) (GetDispatchableRow, error) {
 	row := q.db.QueryRow(ctx, getDispatchable, arg.ID, arg.MaxWait)
 	var i GetDispatchableRow
-	err := row.Scan(&i.ID, &i.Lat, &i.Lng)
+	err := row.Scan(
+		&i.ID,
+		&i.Lat,
+		&i.Lng,
+		&i.DropLat,
+		&i.DropLng,
+	)
 	return i, err
 }
 
@@ -182,7 +190,7 @@ func (q *Queries) InsertOffer(ctx context.Context, arg InsertOfferParams) (time.
 }
 
 const listAvailableRiders = `-- name: ListAvailableRiders :many
-SELECT id FROM riders
+SELECT id, load FROM riders
 WHERE id = ANY($1::uuid[]) AND status = 'ONLINE' AND load < capacity
   AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = $2 AND f.rider_id = riders.id
                   AND f.created_at > now() - interval '3 minutes')
@@ -193,21 +201,26 @@ type ListAvailableRidersParams struct {
 	OrderID uuid.UUID
 }
 
+type ListAvailableRidersRow struct {
+	ID   uuid.UUID
+	Load int32
+}
+
 // Which of these riders have a free slot and were not asked about this order in the
 // last 3 minutes. Only a filter: ReserveSlot checks the capacity again.
-func (q *Queries) ListAvailableRiders(ctx context.Context, arg ListAvailableRidersParams) ([]uuid.UUID, error) {
+func (q *Queries) ListAvailableRiders(ctx context.Context, arg ListAvailableRidersParams) ([]ListAvailableRidersRow, error) {
 	rows, err := q.db.Query(ctx, listAvailableRiders, arg.Ids, arg.OrderID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListAvailableRidersRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListAvailableRidersRow
+		if err := rows.Scan(&i.ID, &i.Load); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -227,6 +240,30 @@ ORDER BY o.ready_at LIMIT 500
 // for each; the caller checks that. The 10 seconds leave new orders alone.
 func (q *Queries) ListForgottenOrders(ctx context.Context, maxWait pgtype.Interval) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listForgottenOrders, maxWait)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFreeRiders = `-- name: ListFreeRiders :many
+SELECT id FROM riders WHERE status = 'ONLINE' AND load < capacity
+`
+
+func (q *Queries) ListFreeRiders(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listFreeRiders)
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +356,78 @@ func (q *Queries) ListPendingDeadlines(ctx context.Context) ([]ListPendingDeadli
 	return items, nil
 }
 
+const listUpcomingPickups = `-- name: ListUpcomingPickups :many
+SELECT o.rider_id::uuid AS rider_id, r.lat, r.lng, o.drop_lat, o.drop_lng
+FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+WHERE o.rider_id = ANY($1::uuid[]) AND o.status = 'READY'
+`
+
+type ListUpcomingPickupsRow struct {
+	RiderID uuid.UUID
+	Lat     float64
+	Lng     float64
+	DropLat float64
+	DropLng float64
+}
+
+// What these riders are about to collect. Orders they already picked up don't count:
+// those riders have left the restaurant.
+func (q *Queries) ListUpcomingPickups(ctx context.Context, riderIds []uuid.UUID) ([]ListUpcomingPickupsRow, error) {
+	rows, err := q.db.Query(ctx, listUpcomingPickups, riderIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUpcomingPickupsRow
+	for rows.Next() {
+		var i ListUpcomingPickupsRow
+		if err := rows.Scan(
+			&i.RiderID,
+			&i.Lat,
+			&i.Lng,
+			&i.DropLat,
+			&i.DropLng,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitingOrderPlaces = `-- name: ListWaitingOrderPlaces :many
+SELECT r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.ready_at > now() - interval '15 minutes'
+`
+
+type ListWaitingOrderPlacesRow struct {
+	Lat float64
+	Lng float64
+}
+
+func (q *Queries) ListWaitingOrderPlaces(ctx context.Context) ([]ListWaitingOrderPlacesRow, error) {
+	rows, err := q.db.Query(ctx, listWaitingOrderPlaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingOrderPlacesRow
+	for rows.Next() {
+		var i ListWaitingOrderPlacesRow
+		if err := rows.Scan(&i.Lat, &i.Lng); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockUnassigned = `-- name: LockUnassigned :one
 SELECT id FROM orders WHERE id = $1 AND status = 'READY' AND rider_id IS NULL FOR UPDATE
 `
@@ -335,14 +444,19 @@ func (q *Queries) LockUnassigned(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 const markNoRider = `-- name: MarkNoRider :one
 UPDATE orders SET dispatch_attempts = dispatch_attempts + 1, delay_reason = 'NO_RIDER_AVAILABLE'
 WHERE id = $1 AND status = 'READY' AND rider_id IS NULL
-RETURNING dispatch_attempts
+RETURNING dispatch_attempts, ready_at
 `
 
-func (q *Queries) MarkNoRider(ctx context.Context, id uuid.UUID) (int32, error) {
+type MarkNoRiderRow struct {
+	DispatchAttempts int32
+	ReadyAt          *time.Time
+}
+
+func (q *Queries) MarkNoRider(ctx context.Context, id uuid.UUID) (MarkNoRiderRow, error) {
 	row := q.db.QueryRow(ctx, markNoRider, id)
-	var dispatch_attempts int32
-	err := row.Scan(&dispatch_attempts)
-	return dispatch_attempts, err
+	var i MarkNoRiderRow
+	err := row.Scan(&i.DispatchAttempts, &i.ReadyAt)
+	return i, err
 }
 
 const releaseSlot = `-- name: ReleaseSlot :exec

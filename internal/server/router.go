@@ -19,9 +19,11 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/httpx/reqid"
 	"github.com/YashSejani/realtime-dispatch/internal/orders"
 	"github.com/YashSejani/realtime-dispatch/internal/payments"
+	"github.com/YashSejani/realtime-dispatch/internal/ratelimit"
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/support"
+	"github.com/YashSejani/realtime-dispatch/internal/surge"
 	"github.com/YashSejani/realtime-dispatch/internal/tracking"
 )
 
@@ -39,7 +41,9 @@ type Deps struct {
 	Webhook     *payments.Webhook
 	Admin       *admin.Handler
 	Support     *support.Service
-	Eval        *eval.Handler // nil when EVAL_ENABLED is off
+	Surge       *surge.Service
+	Limiter     *ratelimit.Limiter // nil when RATE_LIMIT_ENABLED is off
+	Eval        *eval.Handler      // nil when EVAL_ENABLED is off
 	// Checks are run by /readyz: name → ping.
 	Checks map[string]func(context.Context) error
 }
@@ -59,6 +63,7 @@ func NewRouter(d Deps) *chi.Mux {
 	r.Get("/readyz", httpx.Handle(readyz(d.Checks)))
 
 	r.Route("/api", func(r chi.Router) {
+		r.Use(d.Limiter.Middleware)
 		r.Post("/auth/register", httpx.Handle(d.Auth.Register))
 		r.Post("/auth/login", httpx.Handle(d.Auth.Login))
 		r.With(auth.RequireRole()).Get("/me", httpx.Handle(d.Auth.Me))
@@ -79,6 +84,7 @@ func NewRouter(d Deps) *chi.Mux {
 
 		r.With(auth.RequireRole(auth.Admin)).Get("/admin/invariants", httpx.Handle(d.Admin.Invariants))
 		r.With(auth.RequireRole(auth.Admin)).Get("/admin/delays", httpx.Handle(d.Orders.Delays))
+		r.With(auth.RequireRole(auth.Admin)).Get("/admin/surge", httpx.Handle(d.Surge.List))
 		r.With(auth.RequireRole(auth.Customer, auth.Admin)).Post("/support/ask", httpx.Handle(d.Support.Ask))
 
 		// No token: the signature proves who is calling.

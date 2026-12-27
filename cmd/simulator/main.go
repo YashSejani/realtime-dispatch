@@ -74,6 +74,7 @@ type order struct {
 	ID          string     `json:"id"`
 	Status      string     `json:"status"`
 	Total       float64    `json:"total"`
+	Surge       float64    `json:"surge_multiplier"`
 	RiderID     *string    `json:"rider_id"`
 	DelayReason *string    `json:"delay_reason"`
 	ReadyAt     *time.Time `json:"ready_at"`
@@ -177,6 +178,9 @@ func (s *simulation) placeOrder(ctx context.Context, i int) {
 	s.mu.Lock()
 	s.owner[o.ID] = customer
 	s.mu.Unlock()
+	if o.Surge > 1 {
+		s.stats.add("orders with a surge price")
+	}
 
 	if rand.Float64() < 0.1 { // an impatient customer taps twice
 		var again order

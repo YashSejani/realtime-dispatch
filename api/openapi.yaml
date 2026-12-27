@@ -1,13 +1,18 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.7.0
+  version: 0.8.0
   description: |
     Order dispatch and live tracking backend.
 
     **Getting a token:** call `POST /api/eval/actors` to create test riders, restaurants
     and customers with ready-made tokens, or register and log in. Send the token as
     `Authorization: Bearer <token>`.
+
+    **Rate limits:** per user, or per address if not signed in. Pings: 5 per second (burst
+    20). Logins and registrations: 30 per minute. Other writes: 50 per second (burst 300).
+    Reads: 100 per second (burst 500). Over the limit you get `429 RATE_LIMITED` with
+    `Retry-After`. Webhooks and the eval hook have no limit.
 
     Every error has the same shape: `{"error": {"code", "message", "details", "request_id"}}`.
 servers:
@@ -306,6 +311,7 @@ paths:
                 speed: {type: number, minimum: 0, maximum: 150, description: km/h; worked out from the last ping if left out}
       responses:
         "204": {description: Saved}
+        "429": {$ref: "#/components/responses/TooMany"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
@@ -453,6 +459,30 @@ paths:
                         rider_id: {type: [string, "null"], format: uuid}
                         created_at: {type: string, format: date-time}
                   last_24h: {type: object, additionalProperties: {type: integer}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/admin/surge:
+    get:
+      tags: [Admin]
+      summary: Waiting orders and free riders per map tile, with the current fee multiplier
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Busiest first. A tile is a geohash of length 5, about 5 × 5 km.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cells:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        cell: {type: string, example: tdr1v}
+                        waiting_orders: {type: integer}
+                        free_riders: {type: integer}
+                        multiplier: {type: number, enum: [1, 1.25, 1.5]}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
   /api/admin/invariants:
@@ -685,6 +715,10 @@ components:
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
       description: "`EMAIL_TAKEN`, `INVALID_TRANSITION`, `PAYMENT_PENDING`, `OFFER_NOT_PENDING` or `ALREADY_ASSIGNED`"
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    TooMany:
+      description: "`RATE_LIMITED`"
+      headers: {Retry-After: {schema: {type: integer}, description: Seconds to wait}}
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Gone:
       description: "`OFFER_EXPIRED`: the 30 seconds are over"

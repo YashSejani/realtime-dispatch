@@ -142,10 +142,13 @@ func (s *Service) price(ctx context.Context, customerID uuid.UUID, req createReq
 	if err != nil {
 		return p, err
 	}
+	// Saved with the order, so the total never changes afterwards.
+	multiplier := s.surge.At(ctx, restaurant.Lat, restaurant.Lng)
+	fee := int64(math.Round(baseDeliveryFeePaise * multiplier))
 	return db.InsertOrderParams{
 		ID: uuid.New(), CustomerID: customerID, RestaurantID: restaurantID,
-		ItemsPaise: items, DeliveryFeePaise: baseDeliveryFeePaise, TotalPaise: items + baseDeliveryFeePaise,
-		SurgeMultiplier: 1, Items: itemsJSON, DropLat: lat, DropLng: lng,
+		ItemsPaise: items, DeliveryFeePaise: fee, TotalPaise: items + fee,
+		SurgeMultiplier: multiplier, Items: itemsJSON, DropLat: lat, DropLng: lng,
 	}, nil
 }
 

@@ -1,9 +1,11 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 const (
 	streamKey  = "dispatch"         // STREAM: orders that need a rider now
 	delayedKey = "dispatch:delayed" // ZSET: order id → unix ms when to try again
+	readyKey   = "dispatch:ready"   // ZSET: the same orders → unix ms when the food was ready
 	group      = "dispatchers"
 	// All instances share one consumer name, so restarts don't leave dead consumers
 	// behind. Redis still gives each message to only one reader.
@@ -60,10 +63,14 @@ func job(orderID string) *redis.XAddArgs {
 }
 
 // delay schedules another try.
-func (q *Queue) delay(ctx context.Context, orderID uuid.UUID, wait time.Duration) error {
-	return q.rdb.ZAdd(ctx, delayedKey, redis.Z{
-		Score: float64(time.Now().Add(wait).UnixMilli()), Member: orderID.String(),
-	}).Err()
+func (q *Queue) delay(ctx context.Context, orderID uuid.UUID, readyAt time.Time, wait time.Duration) error {
+	id := orderID.String()
+	_, err := q.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.ZAdd(ctx, delayedKey, redis.Z{Score: float64(time.Now().Add(wait).UnixMilli()), Member: id})
+		pipe.ZAdd(ctx, readyKey, redis.Z{Score: float64(readyAt.UnixMilli()), Member: id})
+		return nil
+	})
+	return err
 }
 
 // moveDue puts orders whose wait is over back into the stream. Each move is one
@@ -74,10 +81,21 @@ func (q *Queue) moveDue(ctx context.Context) error {
 	if err != nil || len(ids) == 0 {
 		return err
 	}
+	// Oldest food first: in a rush there aren't enough riders for everyone.
+	ready, err := q.rdb.ZMScore(ctx, readyKey, ids...).Result()
+	if err != nil {
+		return err
+	}
+	since := make(map[string]float64, len(ids))
+	for i, id := range ids {
+		since[id] = ready[i]
+	}
+	slices.SortFunc(ids, func(a, b string) int { return cmp.Compare(since[a], since[b]) })
 	_, err = q.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 		for _, id := range ids {
 			pipe.XAdd(ctx, job(id))
 			pipe.ZRem(ctx, delayedKey, id)
+			pipe.ZRem(ctx, readyKey, id)
 		}
 		return nil
 	})

@@ -183,12 +183,19 @@ func (r *rider) answerDue(ctx context.Context) {
 		// If a reply got lost, the retry says 409 although the order is ours. Ask.
 		case code == 200 || (code == 409 && r.sim.api.call(ctx, "GET", "/api/orders/"+a.Order, r.Token, nil, nil) == 200):
 			r.sim.assigned(a.Order, r.ID)
+			if slices.ContainsFunc(r.carrying, func(d delivery) bool { return !d.pickedUp && sameRoute(d, a.offer) }) {
+				r.sim.stats.add("orders carried together with another on the same route")
+			}
 			r.carrying = append(r.carrying, delivery{order: a.Order, pickup: a.Pickup, drop: a.Drop})
 		default: // 410 is possible on a slow connection
 			r.sim.expect(ctx, "accept", code, 410)
 		}
 	}
 	r.answers = later
+}
+
+func sameRoute(d delivery, o offer) bool {
+	return geo.SameRoute(geo.Trip{Pickup: geo.Point(d.pickup), Drop: geo.Point(d.drop)}, geo.Trip{Pickup: geo.Point(o.Pickup), Drop: geo.Point(o.Drop)})
 }
 
 func distance(a, b point) float64 { return geo.DistanceMeters(a.Lat, a.Lng, b.Lat, b.Lng) }
