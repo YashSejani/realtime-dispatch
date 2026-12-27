@@ -21,6 +21,7 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
 	"github.com/YashSejani/realtime-dispatch/internal/store"
+	"github.com/YashSejani/realtime-dispatch/internal/tracking"
 )
 
 // Build connects to Postgres and Redis, prepares them, wires the modules and starts
@@ -68,10 +69,13 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 		return nil, nil, err
 	}
 
+	orderSvc := orders.NewService(st, publisher, riderSvc, queue)
+	hub := tracking.NewHub(rdb)
 	deps := Deps{
 		Tokens:      tokens,
 		Auth:        authSvc,
-		Orders:      orders.NewService(st, publisher, riderSvc, queue),
+		Orders:      orderSvc,
+		Tracking:    tracking.NewHandler(hub, orderSvc),
 		Restaurants: restaurants.NewHandler(st),
 		Riders:      riderSvc,
 		Dispatch:    dispatchSvc,
@@ -87,6 +91,7 @@ func Build(ctx context.Context, cfg config.Config) (http.Handler, func(), error)
 	}
 	loops.Go(func() { riderSvc.Run(loopCtx) })
 	loops.Go(func() { dispatchSvc.Run(loopCtx) })
+	loops.Go(func() { hub.Run(loopCtx) })
 	return NewRouter(deps), cleanup, nil
 }
 

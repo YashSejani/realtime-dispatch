@@ -45,15 +45,17 @@ type View struct {
 	SurgeMultiplier float64    `json:"surge_multiplier"`
 	Drop            pointView  `json:"drop"`
 	DelayReason     *string    `json:"delay_reason"`
-	CreatedAt       time.Time  `json:"created_at"`
-	PaidAt          *time.Time `json:"paid_at"`
-	AcceptedAt      *time.Time `json:"accepted_at"`
-	ReadyAt         *time.Time `json:"ready_at"`
-	AssignedAt      *time.Time `json:"assigned_at"`
-	PickedUpAt      *time.Time `json:"picked_up_at"`
-	DeliveredAt     *time.Time `json:"delivered_at"`
-	CancelledAt     *time.Time `json:"cancelled_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// ETASeconds is only worked out for a single order, not in lists.
+	ETASeconds  *int64     `json:"eta_seconds"`
+	CreatedAt   time.Time  `json:"created_at"`
+	PaidAt      *time.Time `json:"paid_at"`
+	AcceptedAt  *time.Time `json:"accepted_at"`
+	ReadyAt     *time.Time `json:"ready_at"`
+	AssignedAt  *time.Time `json:"assigned_at"`
+	PickedUpAt  *time.Time `json:"picked_up_at"`
+	DeliveredAt *time.Time `json:"delivered_at"`
+	CancelledAt *time.Time `json:"cancelled_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 func rupees(paise int64) float64 { return float64(paise) / 100 }

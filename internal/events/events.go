@@ -12,7 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func Channel(orderID uuid.UUID) string { return "order:" + orderID.String() }
+func Channel(orderID string) string { return "order:" + orderID }
 
 // DirtyKey is set for a while after every change. The loops that read Postgres run
 // only while it exists, so an idle system lets the free database sleep.
@@ -38,6 +38,38 @@ type assignedData struct {
 	OrderID uuid.UUID `json:"order_id"`
 	RiderID uuid.UUID `json:"rider_id"`
 	At      time.Time `json:"at"`
+}
+
+type locationData struct {
+	OrderID uuid.UUID `json:"order_id"`
+	RiderID uuid.UUID `json:"rider_id"`
+	Lat     float64   `json:"lat"`
+	Lng     float64   `json:"lng"`
+	At      time.Time `json:"at"`
+}
+
+type etaData struct {
+	OrderID    uuid.UUID `json:"order_id"`
+	ETASeconds int64     `json:"eta_seconds"`
+	ETAAt      time.Time `json:"eta_at"`
+	Phase      string    `json:"phase"`
+}
+
+// Location and ETA follow every ping, so they only join the caller's pipeline. They
+// don't mark anything dirty: nothing in Postgres has changed.
+
+func Location(ctx context.Context, pipe redis.Pipeliner, orderID, riderID uuid.UUID, lat, lng float64, at time.Time) {
+	queue(ctx, pipe, orderID, Message{Event: "location", Data: locationData{orderID, riderID, lat, lng, at}})
+}
+
+func ETA(ctx context.Context, pipe redis.Pipeliner, orderID uuid.UUID, at time.Time, seconds int64, phase string) {
+	queue(ctx, pipe, orderID, Message{Event: "eta", Data: etaData{orderID, seconds, at, phase}})
+}
+
+func queue(ctx context.Context, pipe redis.Pipeliner, orderID uuid.UUID, m Message) {
+	if body, err := json.Marshal(m); err == nil {
+		pipe.Publish(ctx, Channel(orderID.String()), body)
+	}
 }
 
 type Publisher struct{ rdb *redis.Client }
@@ -66,7 +98,7 @@ func (p *Publisher) publish(ctx context.Context, orderID uuid.UUID, m Message) {
 		pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_, err = p.rdb.Pipelined(pubCtx, func(pipe redis.Pipeliner) error {
-			pipe.Publish(pubCtx, Channel(orderID), body)
+			pipe.Publish(pubCtx, Channel(orderID.String()), body)
 			MarkDirty(pubCtx, pipe)
 			return nil
 		})

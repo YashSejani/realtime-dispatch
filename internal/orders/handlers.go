@@ -16,11 +16,12 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/store/db"
 )
 
-func writeOrder(w http.ResponseWriter, status int, o db.Order) error {
+func (s *Service) writeOrder(w http.ResponseWriter, r *http.Request, status int, o db.Order) error {
 	v, err := ViewOf(o)
 	if err != nil {
 		return err
 	}
+	v.ETASeconds = s.progressOf(r.Context(), o).ETASeconds
 	return httpx.WriteJSON(w, status, v)
 }
 
@@ -44,7 +45,7 @@ func (s *Service) Create(w http.ResponseWriter, r *http.Request) error {
 	if replayed {
 		w.Header().Set("Idempotent-Replayed", "true")
 	}
-	return writeOrder(w, http.StatusCreated, order)
+	return s.writeOrder(w, r, http.StatusCreated, order)
 }
 
 func (s *Service) Get(w http.ResponseWriter, r *http.Request) error {
@@ -57,7 +58,7 @@ func (s *Service) Get(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeOrder(w, http.StatusOK, order)
+	return s.writeOrder(w, r, http.StatusOK, order)
 }
 
 type statusRequest struct {
@@ -83,7 +84,7 @@ func (s *Service) SetStatus(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeOrder(w, http.StatusOK, order)
+	return s.writeOrder(w, r, http.StatusOK, order)
 }
 
 func parseStatus(v string) (Status, error) {

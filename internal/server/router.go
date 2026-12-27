@@ -21,6 +21,7 @@ import (
 	"github.com/YashSejani/realtime-dispatch/internal/payments"
 	"github.com/YashSejani/realtime-dispatch/internal/restaurants"
 	"github.com/YashSejani/realtime-dispatch/internal/riders"
+	"github.com/YashSejani/realtime-dispatch/internal/tracking"
 )
 
 //go:embed docs.html
@@ -33,6 +34,7 @@ type Deps struct {
 	Restaurants *restaurants.Handler
 	Riders      *riders.Service
 	Dispatch    *dispatch.Service
+	Tracking    *tracking.Handler
 	Webhook     *payments.Webhook
 	Admin       *admin.Handler
 	Eval        *eval.Handler // nil when EVAL_ENABLED is off
@@ -47,7 +49,8 @@ func NewRouter(d Deps) *chi.Mux {
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) { apierr.Write(w, r, apierr.ErrNotFound) })
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) { apierr.Write(w, r, apierr.ErrMethodNotAllowed) })
 
-	r.Get("/", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/docs", http.StatusFound) })
+	// Not a redirect: uptime monitors count that as a failure.
+	r.Get("/", serve("text/html; charset=utf-8", docsHTML))
 	r.Get("/docs", serve("text/html; charset=utf-8", docsHTML))
 	r.Get("/openapi.yaml", serve("application/yaml", api.OpenAPI))
 	r.Get("/healthz", httpx.Handle(healthz))
@@ -63,6 +66,8 @@ func NewRouter(d Deps) *chi.Mux {
 		r.With(auth.RequireRole()).Get("/orders", httpx.Handle(d.Orders.List))
 		r.With(auth.RequireRole()).Get("/orders/{id}", httpx.Handle(d.Orders.Get))
 		r.With(auth.RequireRole()).Post("/orders/{id}/status", httpx.Handle(d.Orders.SetStatus))
+		r.With(d.Tokens.TokenInQuery, auth.RequireRole(auth.Customer, auth.Admin)).
+			Get("/orders/{id}/track", httpx.Handle(d.Tracking.Track))
 		r.With(auth.RequireRole()).Get("/restaurants", httpx.Handle(d.Restaurants.List))
 
 		r.With(auth.RequireRole(auth.Rider)).Post("/riders/{id}/location", httpx.Handle(d.Riders.UpdateLocation))

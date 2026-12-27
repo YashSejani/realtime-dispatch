@@ -76,7 +76,7 @@ func (s *Service) Ping(ctx context.Context, id uuid.UUID, loc Location) error {
 	if err := before.Scan(&prev); err != nil {
 		return err
 	}
-	return s.riderMoved(ctx, id, prev, loc, at)
+	return s.riderMoved(ctx, id, prev, loc, at, active.Val())
 }
 
 // comeOnline saves the change from offline to online in Postgres.
@@ -110,14 +110,4 @@ func (s *Service) takeOffMap(ctx context.Context, ids ...any) error {
 		return nil
 	})
 	return err
-}
-
-// riderMoved runs only for riders carrying orders. Phase 6 will also publish the
-// new position and ETA to those orders from here.
-func (s *Service) riderMoved(ctx context.Context, id uuid.UUID, prev reading, loc Location, at time.Time) error {
-	speed, ok := smoothSpeed(prev, loc, at)
-	if !ok {
-		return nil
-	}
-	return s.rdb.HSet(ctx, locKey(id), "speed", speed).Err()
 }

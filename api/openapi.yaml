@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: realtime-dispatch
-  version: 0.5.0
+  version: 0.6.0
   description: |
     Order dispatch and live tracking backend.
 
@@ -249,6 +249,39 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+  /api/orders/{id}/track:
+    get:
+      tags: [Orders]
+      summary: Follow an order live (server-sent events)
+      description: |
+        For the customer who ordered, and admins. First a `snapshot`, then each change:
+
+        | Event | Data |
+        |---|---|
+        | `snapshot` | `order_id, status, rider_id, location, eta_seconds, eta_at, phase` |
+        | `status` | `order_id, status, at` |
+        | `assigned` | `order_id, rider_id, at` |
+        | `location` | `order_id, rider_id, lat, lng, at` (every ping) |
+        | `eta` | `order_id, eta_seconds, eta_at, phase` |
+
+        `phase` is `PREPARING`, `TO_RESTAURANT` or `TO_CUSTOMER`. The stream ends after
+        `DELIVERED` or `CANCELLED`. A reconnect gets a fresh snapshot, or 204 if the order
+        is finished.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {$ref: "#/components/parameters/OrderID"}
+        - {name: token, in: query, schema: {type: string}, description: "The token, for browsers: EventSource can't send headers"}
+      responses:
+        "200":
+          description: The stream
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: "id: 1766800000000\nevent: eta\ndata: {\"order_id\":\"...\",\"eta_seconds\":420,\"eta_at\":\"2026-12-27T10:07:00Z\",\"phase\":\"TO_CUSTOMER\"}\n\n"
+        "204": {description: The order is finished; stop reconnecting}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
   /api/riders/{id}/location:
     post:
       tags: [Riders]
@@ -520,6 +553,7 @@ components:
         surge_multiplier: {type: number}
         drop: {type: object, properties: {lat: {type: number}, lng: {type: number}}}
         delay_reason: {type: [string, "null"]}
+        eta_seconds: {type: [integer, "null"], description: "Seconds until delivery. Null before payment, after the end, and in lists."}
         created_at: {type: string, format: date-time}
         paid_at: {type: [string, "null"], format: date-time}
         accepted_at: {type: [string, "null"], format: date-time}
